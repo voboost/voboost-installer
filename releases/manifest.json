@@ -24,8 +24,8 @@
       "version": "1.0.0-beta4",
       "releasedAt": "2026-07-05",
       "downloadUrl": "file:///data/local/tmp/voboost-releases/voboost-inject",
-      "sha256": "225605b442c9ebba24dc0ce8f5f06c2438acf70eacd3f2e4bf847c264b539762",
-      "size": 15798663,
+      "sha256": "24659cd6ea4dfe7242e00fb558f4885da9127d83f4265b3f51166878abe7a6c0",
+      "size": 22925937,
       "minAndroidVersion": 28,
       "changelog": {
         "en": "OTA-enabled build",
