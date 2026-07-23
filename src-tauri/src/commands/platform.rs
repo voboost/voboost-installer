@@ -45,7 +45,11 @@ pub async fn has_usb_type_c() -> Result<bool, String> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        // For other platforms (Linux, etc.), default to true
+        // Linux: default to true. A precise detection would parse `lsusb`
+        // (USB Type-C class / PD controllers) or sysfs, but Type-C is the
+        // dominant port on modern Linux hardware and the connection-step
+        // instructions cover both USB-C and USB-A cables, so a conservative
+        // `true` is acceptable until a per-port probe is needed.
         Ok(true)
     }
 }

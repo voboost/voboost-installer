@@ -1,7 +1,7 @@
 {
     "name": "voboost-install",
     "private": true,
-    "version": "1.0.0",
+    "version": "1.0.0-beta1",
     "type": "module",
     "scripts": {
         "tauri:dev": "tauri dev",

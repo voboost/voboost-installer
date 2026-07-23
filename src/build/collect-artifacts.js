@@ -14,7 +14,7 @@ function copyBundleFiles() {
         fs.mkdirSync(OUTPUT_DIR, { recursive: true });
     }
 
-    const extensionsToCopy = ['.dmg', '.exe', '.msi'];
+    const extensionsToCopy = ['.dmg', '.exe', '.msi', '.deb', '.rpm', '.AppImage'];
     let filesCopied = 0;
 
     // Helper to recursively find and copy files
@@ -83,6 +83,12 @@ function copyBundleFiles() {
                         finalName = `voboost-install-${version}.exe`;
                     } else if (ext === '.msi') {
                         finalName = `voboost-install-${version}.msi`;
+                    } else if (ext === '.deb') {
+                        finalName = `voboost-install-${version}.deb`;
+                    } else if (ext === '.rpm') {
+                        finalName = `voboost-install-${version}.rpm`;
+                    } else if (ext === '.AppImage') {
+                        finalName = `voboost-install-${version}.AppImage`;
                     }
 
                     const destPath = path.join(OUTPUT_DIR, finalName);
@@ -98,7 +104,7 @@ function copyBundleFiles() {
     findAndCopy(BUNDLE_DIR);
 
     if (filesCopied === 0) {
-        console.log("[ WARNING ] No release artifacts (.dmg, .exe, .msi) found in target directory.");
+        console.log("[ WARNING ] No release artifacts (.dmg, .exe, .msi, .deb, .rpm, .AppImage) found in target directory.");
     } else {
         console.log(`[ SUCCESS ] Successfully moved ${filesCopied} artifacts to the build/ folder.`);
     }

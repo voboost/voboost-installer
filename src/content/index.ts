@@ -16,6 +16,10 @@ import { html as connectionStep1MacNewEn } from '../../content/4-connection-step
 import { html as connectionStep1MacNewRu } from '../../content/4-connection-step1-mac-new-ru.md';
 import { html as connectionStep1MacOldEn } from '../../content/4-connection-step1-mac-old-en.md';
 import { html as connectionStep1MacOldRu } from '../../content/4-connection-step1-mac-old-ru.md';
+import { html as connectionStep1LinuxNewEn } from '../../content/4-connection-step1-linux-new-en.md';
+import { html as connectionStep1LinuxNewRu } from '../../content/4-connection-step1-linux-new-ru.md';
+import { html as connectionStep1LinuxOldEn } from '../../content/4-connection-step1-linux-old-en.md';
+import { html as connectionStep1LinuxOldRu } from '../../content/4-connection-step1-linux-old-ru.md';
 import { html as connectionStep2En } from '../../content/4-connection-step2-en.md';
 import { html as connectionStep2Ru } from '../../content/4-connection-step2-ru.md';
 import { html as connectionStep3En } from '../../content/4-connection-step3-en.md';
@@ -37,6 +41,8 @@ export const content = {
     connectionStep1WinOld: { en: connectionStep1WinOldEn, ru: connectionStep1WinOldRu },
     connectionStep1MacNew: { en: connectionStep1MacNewEn, ru: connectionStep1MacNewRu },
     connectionStep1MacOld: { en: connectionStep1MacOldEn, ru: connectionStep1MacOldRu },
+    connectionStep1LinuxNew: { en: connectionStep1LinuxNewEn, ru: connectionStep1LinuxNewRu },
+    connectionStep1LinuxOld: { en: connectionStep1LinuxOldEn, ru: connectionStep1LinuxOldRu },
     install: { en: installEn, ru: installRu },
     complete: { en: completeEn, ru: completeRu },
 } as const;
@@ -54,6 +60,8 @@ export function getConnectionStep1Content(platform: string, hasUsbC: boolean, la
 
     if (platform === 'macos') {
         contentKey = hasUsbC ? 'connectionStep1MacNew' : 'connectionStep1MacOld';
+    } else if (platform === 'linux') {
+        contentKey = hasUsbC ? 'connectionStep1LinuxNew' : 'connectionStep1LinuxOld';
     } else {
         contentKey = hasUsbC ? 'connectionStep1WinNew' : 'connectionStep1WinOld';
     }
