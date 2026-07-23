@@ -54,6 +54,15 @@ function stageWindows() {
     console.log('[ INFO ] Staged Windows ADB binaries.');
 }
 
+function stageLinux() {
+    // Variant B: on Linux the installer uses the system adb (resolved from
+    // PATH + standard paths at runtime by `utils/platform.rs`). Nothing is
+    // bundled, so there is nothing to stage. The distro's adb package also
+    // brings the udev rules required for a non-root adb to see the device,
+    // which a bundled binary could not install itself.
+    console.log('[ INFO ] Linux: using system adb (no bundling). Nothing to stage.');
+}
+
 function stage() {
     console.log('[ INFO ] Staging ADB resources (universal macOS bundle: arm64 + x86_64)');
 
@@ -65,6 +74,8 @@ function stage() {
 
     if (process.platform === 'darwin') {
         stageMac();
+    } else if (process.platform === 'linux') {
+        stageLinux();
     } else {
         stageWindows();
     }

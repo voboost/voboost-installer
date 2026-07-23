@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-Cross-platform desktop installer for Voboost Android application on Voyah vehicle head units. Supports macOS and Windows.
+Cross-platform desktop installer for Voboost Android application on Voyah vehicle head units. Supports macOS, Windows and Linux.
 
 ## Overview
 
@@ -24,6 +24,23 @@ The Voboost Installer is a user-friendly desktop application that automates the 
 2. Double-click the installer to run it
 3. Follow the installation wizard prompts
 4. Launch the app from the Start menu or desktop shortcut
+
+### Installation on Linux
+
+> **ADB is a system dependency on Linux** (it is not bundled with the installer). Install it before first launch so the installer can talk to the vehicle head unit:
+
+| Distribution | Command |
+| --- | --- |
+| Debian / Ubuntu / Mint | `sudo apt install android-tools-adb` |
+| Fedora / RHEL | `sudo dnf install android-tools` |
+| Arch / Manjaro | `sudo pacman -S android-tools` |
+
+The distro package also installs the udev rules required for a non-root `adb` to see the connected device. Then:
+
+1. Download the `AppImage` (recommended), `.deb`, or `.rpm` from the [Releases](https://github.com/voboost/voboost-install/releases) page
+2. **AppImage**: `chmod +x voboost-install-*.AppImage && ./voboost-install-*.AppImage`
+3. **deb**: `sudo apt install ./voboost-install-*.deb` (or `sudo dpkg -i`), then launch from the application menu
+4. **rpm**: `sudo dnf install ./voboost-install-*.rpm` (or `sudo rpm -i`), then launch from the application menu
 
 ### Headless Mode (Command Line)
 
@@ -79,7 +96,7 @@ The installer can run entirely from the command line without opening a graphical
 - `--release-key <path>` - Path to release-public.pem for OTA signature verification (optional; omit to disable).
 - `--lang <en|ru>` (`-l`) - Language for CLI output.
 - `--dry-run` (`-d`) - Simulate actions without executing them on a real device.
-- `--platform <id>` (`-p`) - Override platform for cable connection messages (`win-old`, `win-new`, `mac-old`, `mac-new`).
+- `--platform <id>` (`-p`) - Override platform for cable connection messages (`win-old`, `win-new`, `mac-old`, `mac-new`, `linux-old`, `linux-new`).
 - `--help` (`-h`) - Show help and exit.
 
 Headless modes do not open a GUI window. Without `--install`, `--restore`, or `--uninstall`, the React wizard is shown.
@@ -90,7 +107,7 @@ Headless modes do not open a GUI window. Without `--install`, `--restore`, or `-
 
 - **Node.js** 18+
 - **Rust** 1.70+
-- **Platform SDK**: Xcode for macOS, Visual Studio Build Tools for Windows
+- **Platform SDK**: Xcode for macOS, Visual Studio Build Tools for Windows, and on Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf` (Debian/Ubuntu package names)
 
 ### Quick Start
 

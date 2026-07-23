@@ -6,6 +6,8 @@ const PLATFORM_MAP: Record<string, { platform: string; hasUsbC: boolean }> = {
     'win-new': { platform: 'windows', hasUsbC: true },
     'mac-old': { platform: 'macos', hasUsbC: false },
     'mac-new': { platform: 'macos', hasUsbC: true },
+    'linux-old': { platform: 'linux', hasUsbC: false },
+    'linux-new': { platform: 'linux', hasUsbC: true },
 };
 
 export function usePlatform() {

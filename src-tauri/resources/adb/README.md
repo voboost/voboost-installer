@@ -24,6 +24,14 @@ adb/
     └── AdbWinUsbApi.dll     # Windows ADB USB API library
 ```
 
+> **Linux:** no `linux/` directory exists by design. On Linux the installer does
+> **not** bundle adb; it resolves the system `adb` from `PATH` and standard paths
+> (`/usr/bin/adb`, `/usr/local/bin/adb`, `/opt/android-platform-tools/adb`) at
+> runtime in `src-tauri/src/utils/platform.rs`. This avoids glibc-ABI mismatches
+> and lets the distro's package (`android-tools-adb` / `android-tools`) supply
+> the udev rules required for a non-root adb to see the device. Users install adb
+> with their package manager — see "Installation on Linux" in the project README.
+
 ## Binary Sizes
 
 ### macOS Binaries

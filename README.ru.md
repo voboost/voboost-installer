@@ -2,7 +2,7 @@
 
 [English](README.md) | **Русский**
 
-Кроссплатформенный десктопный установщик Android-приложения Voboost для головных устройств автомобилей Voyah. Поддерживает macOS и Windows.
+Кроссплатформенный десктопный установщик Android-приложения Voboost для головных устройств автомобилей Voyah. Поддерживает macOS, Windows и Linux.
 
 ## Обзор
 
@@ -24,6 +24,23 @@ Voboost Installer — это удобное десктопное приложе�
 2. Дважды щелкните на установщик, чтобы запустить его
 3. Следуйте инструкциям мастера установки
 4. Запустите приложение из меню Пуск или с рабочего стола
+
+### Установка на Linux
+
+> **ADB — системная зависимость на Linux** (не бандлится с установщиком). Установите её перед первым запуском, чтобы установщик мог связаться с головным устройством автомобиля:
+
+| Дистрибутив | Команда |
+| --- | --- |
+| Debian / Ubuntu / Mint | `sudo apt install android-tools-adb` |
+| Fedora / RHEL | `sudo dnf install android-tools` |
+| Arch / Manjaro | `sudo pacman -S android-tools` |
+
+Пакет дистрибутива также устанавливает udev-правила, необходимые, чтобы `adb` без прав root видел подключённое устройство. Затем:
+
+1. Скачайте `AppImage` (рекомендуется), `.deb` или `.rpm` со страницы [Releases](https://github.com/voboost/voboost-install/releases)
+2. **AppImage**: `chmod +x voboost-install-*.AppImage && ./voboost-install-*.AppImage`
+3. **deb**: `sudo apt install ./voboost-install-*.deb` (или `sudo dpkg -i`), затем запустите из меню приложений
+4. **rpm**: `sudo dnf install ./voboost-install-*.rpm` (или `sudo rpm -i`), затем запустите из меню приложений
 
 ### Пакетный режим (командная строка)
 
@@ -79,7 +96,7 @@ Voboost Installer — это удобное десктопное приложе�
 - `--release-key <path>` - Путь к release-public.pem для проверки подписи OTA (опционально; без него проверка отключена).
 - `--lang <en|ru>` (`-l`) - Язык вывода CLI.
 - `--dry-run` (`-d`) - Симулировать действия без выполнения на реальном устройстве.
-- `--platform <id>` (`-p`) - Переопределить платформу для сообщений о подключении кабеля (`win-old`, `win-new`, `mac-old`, `mac-new`).
+- `--platform <id>` (`-p`) - Переопределить платформу для сообщений о подключении кабеля (`win-old`, `win-new`, `mac-old`, `mac-new`, `linux-old`, `linux-new`).
 - `--help` (`-h`) - Показать справку и выйти.
 
 Пакетные режимы не открывают графическое окно. Без `--install`, `--restore` или `--uninstall` запускается мастер React.
@@ -90,7 +107,7 @@ Voboost Installer — это удобное десктопное приложе�
 
 - **Node.js** 18+
 - **Rust** 1.70+
-- **Platform SDK**: Xcode для macOS, Visual Studio Build Tools для Windows
+- **Platform SDK**: Xcode для macOS, Visual Studio Build Tools для Windows, а для Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf` (названия пакетов в Debian/Ubuntu)
 
 ### Быстрый старт
 

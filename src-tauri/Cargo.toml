@@ -1,6 +1,6 @@
 [package]
 name = "voboost-install"
-version = "1.0.0"
+version = "1.0.0-beta1"
 description = "Voboost Installer"
 authors = ["Voboost Team"]
 edition = "2021"

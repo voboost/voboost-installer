@@ -1,9 +1,15 @@
-name: Release Build
+name: CI
+
+# Continuous integration: type-check, build the frontend, and compile the
+# Tauri app (without bundling installers) on every push to main and on every
+# pull request. This catches regressions on all three platforms *before* a
+# release tag is cut. It never creates a GitHub Release — releases are the
+# responsibility of release.yml.
+
 on:
   push:
-    tags:
-      - 'v*'
-  workflow_dispatch:
+    branches: [main, master]
+  pull_request:
 
 jobs:
   build:
@@ -12,29 +18,36 @@ jobs:
       matrix:
         include:
           - platform: 'macos-latest'
-            args: '--target aarch64-apple-darwin'
-            arch: 'aarch64'
-          - platform: 'macos-latest'
-            args: '--target x86_64-apple-darwin'
-            arch: 'x86_64'
+            rust_targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
           - platform: 'windows-latest'
-            args: ''
-            arch: 'x64'
+            rust_targets: ''
+          - platform: 'ubuntu-22.04'
+            rust_targets: ''
 
     runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Install Node.js
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (ubuntu only)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libssl-dev
+
+      - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 'latest'
           cache: 'npm'
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_targets }}
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -44,18 +57,19 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Stage ADB binary
-        run: TARGET_ARCH=${{ matrix.arch }} node src/build/stage-resources.js
+      - name: Type-check frontend
+        run: npm run typecheck
+
+      - name: Run frontend tests
+        run: npm test -- --run
+
+      - name: Stage ADB resources
+        run: node src/build/stage-resources.js
         shell: bash
 
-      - name: Build Tauri App
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Voboost Installer ${{ github.ref_name }}'
-          releaseBody: 'See the attached assets for the installer binaries.'
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+      - name: Build Tauri app (compile check)
+        # Build without bundling installers — this compiles Rust + frontend
+        # and verifies the whole app links, but skips .dmg/.exe/.AppImage
+        # generation to keep CI fast.
+        run: npx tauri build --no-bundle
+        shell: bash

@@ -122,18 +122,25 @@ pub fn get_adb_path(app: &AppHandle) -> Result<PathBuf, String> {
         }
     };
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     let adb_path: PathBuf = {
+        // Variant B: do NOT bundle adb on Linux. The distro's adb is built
+        // against the distro's glibc (no ABI risk) and its package pulls in
+        // the correct udev rules so a non-root adb sees the device. Resolve
+        // the system adb from PATH + standard absolute paths; the bundled
+        // resource dir is not used on Linux.
         let _ = resource_path;
-        return Err("Unsupported platform: ADB path resolution only supports Windows and macOS".to_string());
+        linux_adb_path()?
     };
 
     if !adb_path.exists() {
         return Err(format!("ADB not found at: {:?}", adb_path));
     }
 
-    // On macOS, ensure executable permission
-    #[cfg(target_os = "macos")]
+    // On unix targets, ensure executable permission. On macOS this restores
+    // the bit on the bundled binary; on Linux it is an idempotent no-op over
+    // an already-executable system binary.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = std::fs::metadata(&adb_path)
@@ -145,4 +152,93 @@ pub fn get_adb_path(app: &AppHandle) -> Result<PathBuf, String> {
     }
 
     Ok(adb_path)
+}
+
+/// Resolve the system `adb` on Linux.
+///
+/// Search order (first existing executable wins):
+/// 1. `which adb` — honors the user's `PATH` (manual `android-platform-tools`
+///    installs, Homebrew-on-Linux, asdf, …).
+/// 2. `/usr/bin/adb` — where Debian/Ubuntu/Fedora packages put it.
+/// 3. `/usr/local/bin/adb` — common manual-install location.
+/// 4. `/opt/android-platform-tools/adb` — Google's documented manual-install
+///    location.
+///
+/// On miss, returns an error whose text names the install command for the
+/// major distribution families so the GUI/CLI can show an actionable message.
+#[cfg(target_os = "linux")]
+fn linux_adb_path() -> Result<PathBuf, String> {
+    // 1. `which adb` via the shell's PATH lookup.
+    if let Ok(out) = std::process::Command::new("which").arg("adb").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                let p = PathBuf::from(s);
+                if is_executable(&p) {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+
+    // 2-4. Standard absolute paths.
+    for candidate in [
+        "/usr/bin/adb",
+        "/usr/local/bin/adb",
+        "/opt/android-platform-tools/adb",
+    ] {
+        let p = PathBuf::from(candidate);
+        if is_executable(&p) {
+            return Ok(p);
+        }
+    }
+
+    Err(adb_install_hint())
+}
+
+/// Actionable "adb not found" message for Linux, naming the install command
+/// for the major distribution families. Pure (no I/O) so it is unit-testable.
+#[cfg(target_os = "linux")]
+fn adb_install_hint() -> String {
+    "ADB (adb) was not found on this system. Install it with your package manager:\n\
+     - Debian/Ubuntu: sudo apt install android-tools-adb\n\
+     - Fedora/RHEL:  sudo dnf install android-tools\n\
+     - Arch:         sudo pacman -S android-tools"
+        .to_string()
+}
+
+/// True if `path` exists, is a regular file, and has any executable bit set.
+#[cfg(target_os = "linux")]
+fn is_executable(path: &PathBuf) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(m) => m.is_file() && (m.permissions().mode() & 0o111 != 0),
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn test_adb_install_hint_names_distros() {
+        let hint = adb_install_hint();
+        assert!(hint.contains("apt install android-tools-adb"));
+        assert!(hint.contains("dnf install android-tools"));
+        assert!(hint.contains("pacman -S android-tools"));
+    }
+
+    #[test]
+    fn test_is_executable_missing_path() {
+        assert!(!is_executable(&PathBuf::from("/nonexistent/adb-xyz-123")));
+    }
+
+    #[test]
+    fn test_is_executable_directory_not_executable_file() {
+        // `/tmp` exists and is traversable but is a directory, not an
+        // executable file, so it must be rejected.
+        assert!(!is_executable(&PathBuf::from("/tmp")));
+    }
 }
