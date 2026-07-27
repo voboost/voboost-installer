@@ -33,3 +33,6 @@ plans/
 
 # OTA signing private key (the public key config/release-public.pem IS committed)
 config/release-private.pem
+
+# Session handoff (local only, never commit)
+PROGRESS.md
