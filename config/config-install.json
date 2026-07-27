@@ -3,12 +3,6 @@
         "do": "root"
     },
     {
-        "do": "disable-verity"
-    },
-    {
-        "do": "reboot"
-    },
-    {
         "do": "wait-device",
         "title": {
             "en": "Waiting for system to boot",
@@ -26,12 +20,6 @@
     {
         "do": "wait-device",
         "retryCount": 30
-    },
-    {
-        "do": "remount"
-    },
-    {
-        "do": "setenforce"
     },
     {
         "do": "install-apk",
@@ -132,39 +120,6 @@
         },
         "args": [
             "force_resizable_activities",
-            "1"
-        ]
-    },
-    {
-        "do": "settings-put-global",
-        "title": {
-            "en": "Configuring system: Hidden API Policy (Pre-P)",
-            "ru": "Настройка системы: Скрытые API (Pre-P)"
-        },
-        "args": [
-            "hidden_api_policy_pre_p_apps",
-            "1"
-        ]
-    },
-    {
-        "do": "settings-put-global",
-        "title": {
-            "en": "Configuring system: Hidden API Policy (P)",
-            "ru": "Настройка системы: Скрытые API (P)"
-        },
-        "args": [
-            "hidden_api_policy_p_apps",
-            "1"
-        ]
-    },
-    {
-        "do": "settings-put-global",
-        "title": {
-            "en": "Configuring system: Hidden API Policy",
-            "ru": "Настройка системы: Скрытые API"
-        },
-        "args": [
-            "hidden_api_policy",
             "1"
         ]
     }

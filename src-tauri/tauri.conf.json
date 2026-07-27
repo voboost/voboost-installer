@@ -87,8 +87,28 @@
                     "takesValue": true
                 },
                 {
-                    "name": "agents-dir",
-                    "description": "Local directory of agent files (provision)",
+                    "name": "agents-dex",
+                    "description": "Local path to agents.dex bundle (provision)",
+                    "takesValue": true
+                },
+                {
+                    "name": "libimplant-arm64",
+                    "description": "Local path to libimplant.so (arm64-v8a) (provision)",
+                    "takesValue": true
+                },
+                {
+                    "name": "liblsplant-arm64",
+                    "description": "Local path to liblsplant.so (arm64-v8a) (provision)",
+                    "takesValue": true
+                },
+                {
+                    "name": "libimplant-armv7",
+                    "description": "Local path to libimplant.so (armeabi-v7a) (provision)",
+                    "takesValue": true
+                },
+                {
+                    "name": "liblsplant-armv7",
+                    "description": "Local path to liblsplant.so (armeabi-v7a) (provision)",
                     "takesValue": true
                 },
                 {

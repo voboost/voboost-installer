@@ -18,13 +18,13 @@ use crate::commands::{adb, install};
 ///
 /// The service executes `/system/bin/sh` (labeled `shell_exec`) which init
 /// can transition to via `seclabel u:r:shell:s0`. The shell then runs
-/// `/data/voboost/start.sh` which starts the daemon binary. This avoids
+/// `/data/voboost-inject/start.sh` which starts the daemon binary. This avoids
 /// SELinux domain-transition failures when the daemon binary sits on
 /// `/data` (labeled `system_data_file`) which init cannot execute directly
 /// under Enforcing mode.
 pub const INIT_HOOK_BODY: &str = "\
 # >>> voboost-inject (do not edit)
-service voboost-inject /system/bin/sh /data/voboost/start.sh
+service voboost-inject /system/bin/sh /data/voboost-inject/start.sh
     class late_start
     user root
     group root
@@ -101,7 +101,7 @@ async fn daemon_running_pid(
         "0".to_string(),
         "sh".to_string(),
         "-c".to_string(),
-        "pgrep -f /data/voboost/voboost-inject".to_string(),
+        "pgrep -f /data/voboost-inject/voboost-inject".to_string(),
     ];
     let res = adb::execute_adb(app, cmd, Some(device_serial.to_string()))
         .await
@@ -200,12 +200,18 @@ async fn run_steps(
     Ok(())
 }
 
-/// Run the `--install` headless flow (full: APK + daemon + agents + manifest + hook).
+/// Run the `--install` headless flow (full: APK + daemon + agents.dex +
+/// native payload + manifest + hook).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_install(
     app: AppHandle,
     apk_path: String,
     daemon_bin: String,
-    agents_dir: String,
+    agents_dex: String,
+    libimplant_arm64: String,
+    liblsplant_arm64: String,
+    libimplant_armv7: String,
+    liblsplant_armv7: String,
     manifest: String,
     manifest_sig: String,
     release_key: String,
@@ -214,7 +220,9 @@ pub async fn run_install(
     println!("Starting Voboost CLI Install\n");
     println!("APK Path:       {}", apk_path);
     println!("Daemon binary:  {}", daemon_bin);
-    println!("Agents dir:     {}", agents_dir);
+    println!("Agents dex:     {}", agents_dex);
+    println!("Payload arm64:  libimplant={} liblsplant={}", libimplant_arm64, liblsplant_arm64);
+    println!("Payload armv7:  libimplant={} liblsplant={}", libimplant_armv7, liblsplant_armv7);
     println!("Manifest:       {}", manifest);
     println!("Manifest sig:   {}", manifest_sig);
     if release_key.is_empty() {
@@ -248,7 +256,11 @@ pub async fn run_install(
     let artifacts = install::ProvisionArtifacts {
         apk_path,
         daemon_bin,
-        agents_dir,
+        agents_dex,
+        libimplant_arm64,
+        liblsplant_arm64,
+        libimplant_armv7,
+        liblsplant_armv7,
         manifest,
         manifest_sig,
         hook_local,
@@ -365,7 +377,11 @@ pub fn print_help() {
         "                            wipe /data/voboost, uninstall APK, reboot",
         "                            (headless)",
         "      --daemon-bin <path>   Path to voboost-inject binary",
-        "      --agents-dir <path>   Directory of agent files",
+        "      --agents-dex <path>   Path to agents.dex bundle",
+        "      --libimplant-arm64 <p>  Path to libimplant.so (arm64-v8a)",
+        "      --liblsplant-arm64 <p>  Path to liblsplant.so (arm64-v8a)",
+        "      --libimplant-armv7 <p>  Path to libimplant.so (armeabi-v7a)",
+        "      --liblsplant-armv7 <p>  Path to liblsplant.so (armeabi-v7a)",
         "      --manifest <path>     Path to manifest.json",
         "      --manifest-sig <path> Path to manifest.sig",
         "      --release-key <path>  Path to release-public.pem for OTA verify",

@@ -286,7 +286,7 @@
             "su",
             "0",
             "sh",
-            "/data/voboost/start.sh"
+            "/data/voboost-inject/start.sh"
         ],
         "fatal": true,
         "retryCount": 3,
@@ -304,7 +304,7 @@
             "0",
             "sh",
             "-c",
-            "test -x /data/voboost/stop.sh && exec /data/voboost/stop.sh; pkill -f /data/voboost/voboost-inject 2>/dev/null; setprop ctl.stop voboost-inject 2>/dev/null; exit 0"
+            "test -x /data/voboost-inject/stop.sh && exec /data/voboost-inject/stop.sh; pkill -f /data/voboost-inject/voboost-inject 2>/dev/null; setprop ctl.stop voboost-inject 2>/dev/null; exit 0"
         ],
         "fatal": false,
         "retryCount": 2,
@@ -340,7 +340,7 @@
             "0",
             "sh",
             "-c",
-            "chown $(stat -c %u /data/data/ru.voboost):$(stat -c %g /data/data/ru.voboost) /data/data/ru.voboost/files/config/release-public.pem && chmod 600 /data/data/ru.voboost/files/config/release-public.pem"
+            "chown $(stat -c %u /data/data/ru.voboost):$(stat -c %g /data/data/ru.voboost) /data/user/0/ru.voboost/files/config/release-public.pem && chmod 600 /data/user/0/ru.voboost/files/config/release-public.pem"
         ],
         "fatal": true,
         "retryCount": 2,

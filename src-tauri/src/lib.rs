@@ -93,13 +93,21 @@ pub fn run() {
                                     std::process::exit(1);
                                 }
                             };
-                            let agents_dir = match arg_str(&m, "agents-dir") {
+                            let agents_dex = match arg_str(&m, "agents-dex") {
                                 Some(p) => p,
                                 None => {
-                                    eprintln!("Error: --install requires --agents-dir <path>");
+                                    eprintln!("Error: --install requires --agents-dex <path>");
                                     std::process::exit(1);
                                 }
                             };
+                            let libimplant_arm64 =
+                                arg_str(&m, "libimplant-arm64").unwrap_or_default();
+                            let liblsplant_arm64 =
+                                arg_str(&m, "liblsplant-arm64").unwrap_or_default();
+                            let libimplant_armv7 =
+                                arg_str(&m, "libimplant-armv7").unwrap_or_default();
+                            let liblsplant_armv7 =
+                                arg_str(&m, "liblsplant-armv7").unwrap_or_default();
                             let manifest = match arg_str(&m, "manifest") {
                                 Some(p) => p,
                                 None => {
@@ -125,7 +133,11 @@ pub fn run() {
                                 app_handle,
                                 apk_path,
                                 daemon_bin,
-                                agents_dir,
+                                agents_dex,
+                                libimplant_arm64,
+                                liblsplant_arm64,
+                                libimplant_armv7,
+                                liblsplant_armv7,
                                 manifest,
                                 manifest_sig,
                                 release_key,
