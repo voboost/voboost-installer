@@ -274,7 +274,17 @@ pub fn get_install_steps(
 pub struct ProvisionArtifacts {
     pub apk_path: String,
     pub daemon_bin: String,
-    pub agents_dir: String,
+    /// One bundle dex (runtime + all agents). Pushed to
+    /// /data/voboost-inject/payload/agents.dex (replaces the old per-agent js
+    /// directory — the new ptrace architecture loads a single dex via
+    /// InMemoryDexClassLoader).
+    pub agents_dex: String,
+    /// Native runtime payload, per ABI. libimplant.so dlopens liblsplant.so by
+    /// full path next to itself; both are pushed into payload/<abi>/.
+    pub libimplant_arm64: String,
+    pub liblsplant_arm64: String,
+    pub libimplant_armv7: String,
+    pub liblsplant_armv7: String,
     pub manifest: String,
     pub manifest_sig: String,
     pub hook_local: String,
@@ -284,68 +294,24 @@ pub struct ProvisionArtifacts {
     pub release_key: String,
 }
 
-/// Build a `push-file` step that copies a single agent file from the host
-/// `agents_dir` into `/data/voboost/agents/<filename>` and sets 600 perms.
-fn build_agent_push_step(local_path: &std::path::Path, remote_dir: &str) -> Option<InstallStep> {
-    let file_name = local_path.file_name()?.to_string_lossy().to_string();
-    let remote_path = format!("{}/{}", remote_dir.trim_end_matches('/'), file_name);
-    let mut title = HashMap::new();
-    title.insert("en".to_string(), format!("Pushing agent {}", file_name));
-    title.insert("ru".to_string(), format!("Отправка агента {}", file_name));
-    Some(InstallStep {
-        id: "push-agent".to_string(),
-        title,
-        command: vec![
-            "push".to_string(),
-            local_path.to_string_lossy().to_string(),
-            remote_path,
-        ],
-        fatal: true,
-        retry_count: 2,
-        retry_delay_secs: 2,
-    })
-}
-
-/// Enumerate agent files in `agents_dir` (non-recursive, regular files only)
-/// and return one `push-file` step per agent, ordered by file name.
-fn build_agent_push_steps(agents_dir: &str) -> Vec<InstallStep> {
-    let mut steps = Vec::new();
-    let read_dir = match std::fs::read_dir(agents_dir) {
-        Ok(rd) => rd,
-        Err(e) => {
-            logger::log(
-                "ERROR",
-                &format!("Failed to read agents dir {}: {}", agents_dir, e),
-            );
-            return steps;
-        }
-    };
-    let mut entries: Vec<_> = read_dir
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        if let Some(step) = build_agent_push_step(&entry.path(), "/data/voboost/agents") {
-            steps.push(step);
-        }
-    }
-    steps
-}
-
 /// Resolve the full provision (device bring-up) scenario: APK + daemon +
-/// agents + manifest + init hook. Body of the `--install` CLI flow, reached
-/// through `get_install_steps` when `artifacts` is supplied, so CLI and GUI
-/// share one source of truth. Not a `#[tauri::command]`.
+/// agents.dex + native payload + manifest + init hook. Body of the
+/// `--install` CLI flow, reached through `get_install_steps` when `artifacts`
+/// is supplied, so CLI and GUI share one source of truth. Not a
+/// `#[tauri::command]`.
 ///
-/// Agent files are discovered dynamically from `agents_dir` and inserted as
-/// `push-file` steps immediately after the `mkdir /data/voboost/agents` step,
-/// because the static `config-provision.json` cannot enumerate a dynamic
-/// host directory.
+/// The new ptrace architecture carries one bundle dex (agents_dex) plus the
+/// native runtime payload (libimplant.so + liblsplant.so per ABI) — all pushed
+/// by the static config-provision.json via context placeholders, so no dynamic
+/// directory enumeration is needed (unlike the old per-agent js directory).
 fn build_provision_steps(artifacts: &ProvisionArtifacts) -> Vec<InstallStep> {
     let mut context = build_base_context(&artifacts.apk_path);
     context.insert("daemon_bin".to_string(), artifacts.daemon_bin.clone());
-    context.insert("agents_dir".to_string(), artifacts.agents_dir.clone());
+    context.insert("agents_dex".to_string(), artifacts.agents_dex.clone());
+    context.insert("libimplant_arm64".to_string(), artifacts.libimplant_arm64.clone());
+    context.insert("liblsplant_arm64".to_string(), artifacts.liblsplant_arm64.clone());
+    context.insert("libimplant_armv7".to_string(), artifacts.libimplant_armv7.clone());
+    context.insert("liblsplant_armv7".to_string(), artifacts.liblsplant_armv7.clone());
     context.insert("manifest".to_string(), artifacts.manifest.clone());
     context.insert("manifest_sig".to_string(), artifacts.manifest_sig.clone());
     context.insert("hook_local".to_string(), artifacts.hook_local.clone());
@@ -360,25 +326,6 @@ fn build_provision_steps(artifacts: &ProvisionArtifacts) -> Vec<InstallStep> {
     context.insert("app_zone".to_string(), "/data/user/0/ru.voboost".to_string());
     let mut steps = resolve_scenario(ScenarioKind::Provision, context);
 
-    // Inject dynamic agent push steps right after the agents directory is
-    // created. We look for the mkdir step whose path is /data/voboost/agents.
-    let agent_steps = build_agent_push_steps(&artifacts.agents_dir);
-    if !agent_steps.is_empty() {
-        // Find the index of the mkdir step for /data/voboost/agents by scanning
-        // the resolved command vector for that path.
-        let insert_at = steps
-            .iter()
-            .position(|s| {
-                s.command.iter().any(|c| c.contains("/data/voboost/agents"))
-                    && s.command.first().map(|c| c == "shell").unwrap_or(false)
-            })
-            .map(|i| i + 1)
-            .unwrap_or(steps.len());
-        for (offset, step) in agent_steps.into_iter().enumerate() {
-            steps.insert(insert_at + offset, step);
-        }
-    }
-
     // When no OTA release key was supplied, drop the push-file (release key
     // to app filesDir) and push-release-key (set ownership/permissions) steps
     // so the provision does not fail on a missing local file. The steps are
@@ -392,7 +339,7 @@ fn build_provision_steps(artifacts: &ProvisionArtifacts) -> Vec<InstallStep> {
             // files/config/ directory.
             if s.id == "push-file"
                 && s.command.iter().any(|c| {
-                    c == "/data/data/ru.voboost/files/config/release-public.pem"
+                    c == "/data/user/0/ru.voboost/files/config/release-public.pem"
                 })
             {
                 return false;
@@ -676,7 +623,11 @@ mod tests {
         let artifacts = crate::commands::install::ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: "/tmp/agents".to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -703,7 +654,11 @@ mod tests {
         let artifacts = crate::commands::install::ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: "/tmp/agents".to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -721,13 +676,13 @@ mod tests {
             s.id == "push-file"
                 && s.command
                     .iter()
-                    .any(|c| c == "/data/data/ru.voboost/files/config/release-public.pem")
+                    .any(|c| c == "/data/user/0/ru.voboost/files/config/release-public.pem")
         });
         assert!(push_key.is_some(), "release-key push-file step must be present");
         let key_step = steps.iter().find(|s| s.id == "push-release-key");
         assert!(key_step.is_some(), "push-release-key step must be present");
         let cmd = key_step.unwrap().command.join(" ");
-        assert!(cmd.contains("/data/data/ru.voboost/files/config/release-public.pem"));
+        assert!(cmd.contains("/data/user/0/ru.voboost/files/config/release-public.pem"));
     }
 
     #[test]
@@ -739,7 +694,11 @@ mod tests {
         let artifacts = crate::commands::install::ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: "/tmp/agents".to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -773,16 +732,10 @@ mod tests {
             "emulator-setup must come before install-apk"
         );
 
-        // remount and write-init-hook must be non-fatal so the emulator path
-        // (where both fail) does not abort the install.
-        let remount = steps
-            .iter()
-            .find(|s| s.id == "remount")
-            .expect("remount step must be present");
-        assert!(
-            !remount.fatal,
-            "remount must be non-fatal in provision (emulator support)"
-        );
+        // write-init-hook must be non-fatal so the emulator path (where the
+        // /system init hook cannot be written) does not abort the install.
+        // (remount was removed from the ptrace provision — Enforcing, no
+        // /system rewrite needed for SELinux.)
         let hook = steps
             .iter()
             .find(|s| s.id == "write-init-hook")
@@ -819,7 +772,11 @@ mod tests {
         let artifacts = crate::commands::install::ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: "/tmp/agents".to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -856,7 +813,11 @@ mod tests {
         let artifacts = crate::commands::install::ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: "/tmp/agents".to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -966,17 +927,18 @@ mod tests {
 
     #[test]
     fn test_install_scenario_step_order() {
-        // The install-scenario spec mandates the GUI install flow execute:
-        // root -> disable-verity -> reboot -> wait-device(45) -> root ->
-        // wait-device(30) -> remount -> setenforce -> install-apk ->
-        // pm-grant x5 -> appops-set x2 -> settings-put-global x5.
+        // The ptrace install-scenario (no frida bring-up): root ->
+        // wait-device(45) -> root -> wait-device(30) -> install-apk ->
+        // pm-grant x5 -> appops-set x2 -> settings-put-global x2 (freeform +
+        // force_resizable). No disable-verity/remount/setenforce/hidden_api
+        // (the implant applies setHiddenApiExemptions itself; SELinux stays
+        // Enforcing with voboost-inject.te).
         let steps = get_install_steps("/tmp/app.apk".to_string(), None, None);
         let ids = step_ids(&steps);
 
         assert!(!ids.is_empty(), "install scenario must produce steps");
         assert_eq!(ids[0], "root", "first step must be root");
-        assert_eq!(ids[1], "disable-verity");
-        assert_eq!(ids[2], "reboot");
+        assert_eq!(ids[1], "wait-device", "second step must be wait-device");
 
         // The install-apk step must be present.
         let apk_idx = ids
@@ -997,15 +959,15 @@ mod tests {
         let appops: Vec<&&str> = after_apk.iter().filter(|id| **id == "appops-set").collect();
         assert_eq!(appops.len(), 2, "exactly two appops-set steps");
 
-        // Five settings-put-global steps.
+        // Two settings-put-global steps (freeform + force_resizable).
         let settings: Vec<&&str> = after_apk
             .iter()
             .filter(|id| **id == "settings-put-global")
             .collect();
         assert_eq!(
             settings.len(),
-            5,
-            "exactly five settings-put-global steps"
+            2,
+            "exactly two settings-put-global steps"
         );
     }
 
@@ -1210,7 +1172,11 @@ mod tests {
         let artifacts = ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: "/tmp/agents".to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -1231,23 +1197,19 @@ mod tests {
     }
 
     #[test]
-    fn test_provision_agent_push_injected_after_agents_mkdir() {
-        // The step-engine spec: when agents_dir contains one or more regular
-        // files, the engine SHALL build one push-file step per file and
-        // insert them after the first resolved shell step whose command
-        // contains /data/voboost/agents.
-        //
-        // We point agents_dir at a real temp dir with two agent files so
-        // the injection logic runs.
-        let temp_dir = std::env::temp_dir().join("voboost-test-agents-inject");
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        std::fs::write(temp_dir.join("agent-a.bin"), b"aaa").unwrap();
-        std::fs::write(temp_dir.join("agent-b.bin"), b"bbb").unwrap();
-
+    fn test_provision_agents_dex_and_payload_pushed() {
+        // The step-engine spec: the new ptrace provision pushes one agents.dex
+        // bundle plus the native runtime payload (libimplant.so + liblsplant.so
+        // per ABI) into /data/voboost-inject/payload/, replacing the old
+        // per-agent js directory.
         let artifacts = ProvisionArtifacts {
             apk_path: "/tmp/app.apk".to_string(),
             daemon_bin: "/tmp/daemon".to_string(),
-            agents_dir: temp_dir.to_string_lossy().to_string(),
+            agents_dex: "/tmp/agents.dex".to_string(),
+            libimplant_arm64: "/tmp/arm64/libimplant.so".to_string(),
+            liblsplant_arm64: "/tmp/arm64/liblsplant.so".to_string(),
+            libimplant_armv7: "/tmp/armv7/libimplant.so".to_string(),
+            liblsplant_armv7: "/tmp/armv7/liblsplant.so".to_string(),
             manifest: "/tmp/manifest.json".to_string(),
             manifest_sig: "/tmp/manifest.sig".to_string(),
             hook_local: "/data/local/tmp/voboost.rc.body".to_string(),
@@ -1255,27 +1217,26 @@ mod tests {
         };
         let steps = get_install_steps(artifacts.apk_path.clone(), None, Some(artifacts));
 
-        // There must be exactly two push-agent steps, ordered by file name.
-        let agent_steps: Vec<&InstallStep> = steps.iter().filter(|s| s.id == "push-agent").collect();
-        assert_eq!(agent_steps.len(), 2, "two agent push steps must be injected");
-        // Ordered by file name: agent-a before agent-b.
-        assert!(agent_steps[0].command.iter().any(|c| c.contains("agent-a.bin")));
-        assert!(agent_steps[1].command.iter().any(|c| c.contains("agent-b.bin")));
+        // The agents.dex push step must target the new payload path.
+        let dex_push = steps.iter().find(|s| {
+            s.id == "push-file"
+                && s.command.iter().any(|c| c == "/data/voboost-inject/payload/agents.dex")
+        });
+        assert!(dex_push.is_some(), "agents.dex must be pushed to payload/");
 
-        // The agent steps must be immediately after the agents mkdir step.
-        let agents_mkdir_idx = steps
-            .iter()
-            .position(|s| {
-                s.command.first().map(|c| c == "shell").unwrap_or(false)
-                    && s.command.iter().any(|c| c.contains("/data/voboost/agents"))
-            })
-            .expect("agents mkdir step must exist");
-        assert_eq!(
-            steps[agents_mkdir_idx + 1].id, "push-agent",
-            "first agent push must immediately follow the agents mkdir"
-        );
-
-        std::fs::remove_dir_all(&temp_dir).ok();
+        // The native payload must be pushed per ABI into payload/<abi>/.
+        for (abi, lib) in &[
+            ("arm64-v8a", "libimplant.so"),
+            ("arm64-v8a", "liblsplant.so"),
+            ("armeabi-v7a", "libimplant.so"),
+            ("armeabi-v7a", "liblsplant.so"),
+        ] {
+            let remote = format!("/data/voboost-inject/payload/{}/{}", abi, lib);
+            let found = steps.iter().any(|s| {
+                s.id == "push-file" && s.command.iter().any(|c| c == &remote)
+            });
+            assert!(found, "payload push must include {}", remote);
+        }
     }
 }
 
