@@ -1,12 +1,12 @@
 [[permission]]
-identifier = "allow-exit-app"
-description = "Allow the exit_app command"
-commands.allow = ["exit_app"]
+identifier = "allow-accept-license-for-session"
+description = "Allow the accept_license_for_session command"
+commands.allow = ["accept_license_for_session"]
 
 [[permission]]
-identifier = "allow-open-url"
-description = "Allow the open_url command"
-commands.allow = ["open_url"]
+identifier = "allow-request-app-exit"
+description = "Allow graceful exit only while no privileged transaction is active"
+commands.allow = ["request_app_exit"]
 
 [[permission]]
 identifier = "allow-get-platform-override"
@@ -29,41 +29,56 @@ description = "Allow the get_devices command"
 commands.allow = ["get_devices"]
 
 [[permission]]
-identifier = "allow-execute-adb"
-description = "Allow the execute_adb command"
-commands.allow = ["execute_adb"]
+identifier = "allow-inspect-device-compatibility"
+description = "Allow bounded read-only OEM compatibility inspection"
+commands.allow = ["inspect_device_compatibility"]
 
 [[permission]]
-identifier = "allow-fetch-releases"
-description = "Allow the fetch_releases command"
-commands.allow = ["fetch_releases"]
+identifier = "allow-run-device-install"
+description = "Allow one GUI request for the signed device install workflow"
+commands.allow = ["run_device_install"]
 
 [[permission]]
-identifier = "allow-read-local-releases"
-description = "Allow the read_local_releases command"
-commands.allow = ["read_local_releases"]
+identifier = "allow-run-device-restore"
+description = "Allow one GUI request for the signed device restore workflow"
+commands.allow = ["run_device_restore"]
 
 [[permission]]
-identifier = "allow-download-apk"
-description = "Allow the download_apk command"
-commands.allow = ["download_apk"]
+identifier = "allow-run-device-uninstall"
+description = "Allow one GUI request for the signed device uninstall workflow"
+commands.allow = ["run_device_uninstall"]
 
 [[permission]]
-identifier = "allow-check-existing-apk"
-description = "Allow the check_existing_apk command"
-commands.allow = ["check_existing_apk"]
+identifier = "allow-inspect-installer-startup"
+description = "Allow one bounded device-first startup inspection"
+commands.allow = ["inspect_installer_startup"]
 
 [[permission]]
-identifier = "allow-get-install-steps"
-description = "Allow the get_install_steps command"
-commands.allow = ["get_install_steps"]
+identifier = "allow-retry-current-operation"
+description = "Allow explicit retry of the observed failed device operation"
+commands.allow = ["retry_current_operation"]
 
 [[permission]]
-identifier = "allow-get-uninstall-steps"
-description = "Allow the get_uninstall_steps command"
-commands.allow = ["get_uninstall_steps"]
+identifier = "allow-set-startup-mode"
+description = "Allow one typed installed-daemon startup mode request"
+commands.allow = ["set_startup_mode"]
 
 [[permission]]
-identifier = "allow-execute-install-step"
-description = "Allow the execute_install_step command"
-commands.allow = ["execute_install_step"]
+identifier = "allow-download-logs"
+description = "Allow bounded logs export through the backend-owned folder picker"
+commands.allow = ["download_logs"]
+
+[[permission]]
+identifier = "allow-read-license-document"
+description = "Allow reading a verified document from the packaged license allowlist"
+commands.allow = ["read_license_document"]
+
+[[permission]]
+identifier = "allow-gui-test-open-licenses"
+description = "Allow the GUI-test build to exercise the native license-menu handler in the background"
+commands.allow = ["gui_test_open_licenses"]
+
+[[permission]]
+identifier = "allow-copy-text"
+description = "Allow copying plain text to the clipboard"
+commands.allow = ["copy_text"]

@@ -1,0 +1,1 @@
+export { LicensesScreen } from './LicensesScreen';

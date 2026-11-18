@@ -1,0 +1,50 @@
+[
+  {
+    "body": "fixture diagnostic body\n",
+    "deviceSerial": "fixture-device",
+    "inspectOperation": {
+      "execution": "adb-shell-sh-c",
+      "exitCode": 0,
+      "failure": null,
+      "operation": "inspect-operation",
+      "stderrBytes": 0,
+      "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdoutBytes": 24,
+      "stdoutSha256": "5aaef4d4390c119a90a383e9b350bcdea67a59d21d52ad79e7fce7bea023fa31",
+      "success": true
+    },
+    "schemaVersion": 1,
+    "stderr": ""
+  },
+  {
+    "body": "fixture diagnostic body\n",
+    "deviceSerial": "fixture-device",
+    "inspectOperation": {
+      "execution": "adb-shell-sh-c",
+      "exitCode": 73,
+      "failure": "ADB inspect-operation failed (exit Some(73)): class=operation-metadata metadata=0:0:644:1:81a4 stdout_bytes=0 stdout_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 stderr_bytes=57 stderr_sha256=4dd701086d75d9759603cc5712aa84c6ff68d24b0d1c74620336995b333673b1",
+      "operation": "inspect-operation",
+      "stderrBytes": 57,
+      "stderrSha256": "4dd701086d75d9759603cc5712aa84c6ff68d24b0d1c74620336995b333673b1",
+      "stdoutBytes": 0,
+      "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "success": false
+    },
+    "schemaVersion": 1,
+    "stderr": ""
+  },
+  {
+    "body": "fixture diagnostic body\n",
+    "deviceSerial": "fixture-device",
+    "inspectOperation": {
+      "class": "transport-failed",
+      "errorBytes": 29,
+      "errorSha256": "9cbcc2452db45f1e4b43fce8d7446f1e57c7fe31598c40360b781229b5a86848",
+      "execution": "adb-shell-sh-c",
+      "operation": "inspect-operation",
+      "success": false
+    },
+    "schemaVersion": 1,
+    "stderr": ""
+  }
+]

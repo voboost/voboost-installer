@@ -1,10 +1,7 @@
-# Voboost Installer
+# Voboost for your Voyah
 
-We are about to install the Voboost application onto your vehicle. This software significantly expands your multimedia system's capabilities.
+Install the app, restore it after a stock firmware update, or remove it together with the changes it made.
 
-Voboost does not permanently alter immutable partitions. A factory reset of the vehicle's multimedia system will clear these modifications.
+You will need a USB data cable to connect your computer to the vehicle. On Linux, install system ADB before connecting.
 
-This installer will guide you through the process of setting up Voboost on your Voyah multimedia system.
-
-You can read more details about the features at<br>
-[voboost.ru/features](https://voboost.ru/features).
+Learn more on [en.voboost.ru/features](https://en.voboost.ru/features)

@@ -1,4 +1,3 @@
-import React from 'react';
 import { useWizard } from 'react-use-wizard';
 import { StepIndicator, Step } from '../StepIndicator';
 import { Logo } from '../Logo';

@@ -1,10 +1,13 @@
-![Cable](/connection-step1-cable-a-a.jpg)
-<br>
+![Cable](/connection-step1-cable-a-a.svg)
+
 # Install ADB and use a USB-A to USB-A 2.0 cable
 
-Install the Android platform tools (ADB) with your package manager:<br>
-Debian/Ubuntu: `sudo apt install android-tools-adb`<br>
-Fedora: `sudo dnf install android-tools`<br>
-Arch: `sudo pacman -S android-tools`
+Install system ADB with your distribution's package manager:
 
-Plug the USB-A to USB-A 2.0 cable into the USB port on your computer.
+- Debian or Ubuntu — `sudo apt install android-tools-adb`
+- Fedora — `sudo dnf install android-tools`
+- Arch Linux — `sudo pacman -S android-tools`
+
+Check the installation with `adb version`.
+
+Connect the USB-A to USB-A 2.0 cable to the computer's USB port.

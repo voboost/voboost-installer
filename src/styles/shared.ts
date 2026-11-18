@@ -15,5 +15,5 @@ export const useSharedStyles = makeStyles({
         display: 'flex',
         gap: '12px',
         marginLeft: 'auto',
-    }
+    },
 });

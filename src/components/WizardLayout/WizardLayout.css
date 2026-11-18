@@ -11,6 +11,7 @@
 
 .wizard-layout__content {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -23,6 +24,10 @@
     flex-direction: column;
     box-sizing: border-box;
     min-height: 0;
+}
+
+.wizard-layout__content-inner[hidden] {
+    display: none;
 }
 
 .wizard-layout__log {
@@ -61,4 +66,13 @@
     flex-shrink: 0;
     height: 88px;
     box-sizing: border-box;
+}
+
+@media (max-height: 760px) {
+    .wizard-layout__content-inner {
+        padding-bottom: 12px;
+    }
+    .wizard-layout__footer {
+        height: 72px;
+    }
 }

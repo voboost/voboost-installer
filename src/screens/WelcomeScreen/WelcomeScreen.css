@@ -37,6 +37,7 @@
     flex-direction: column;
     justify-content: flex-start;
     box-sizing: border-box;
+    min-height: 0;
 }
 
 .welcome-text-block {
@@ -65,17 +66,24 @@
 }
 
 .welcome-footer__sidebar {
-    width: 33.33%;
+    flex: 0 0 auto;
     display: flex;
     justify-content: flex-start;
     align-items: center;
     padding: 0 24px;
     box-sizing: border-box;
     height: 100%;
+    gap: 8px;
+}
+
+.welcome-footer button {
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .welcome-footer__content {
     flex: 1;
+    gap: 24px;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -93,4 +101,21 @@
 
 .welcome-screen__dropdown {
     height: 40px;
+}
+
+@media (max-height: 760px) {
+    .welcome-sidebar {
+        padding-top: 48px;
+    }
+    .welcome-content {
+        padding-top: 20px;
+        padding-bottom: 20px;
+    }
+    .welcome-text-block,
+    .welcome-footer-content {
+        gap: 16px;
+    }
+    .welcome-footer {
+        height: 72px;
+    }
 }

@@ -13,11 +13,15 @@
     width: 100%;
 }
 
+.instruction-carousel .connection-illustration {
+    display: block;
+    width: 100%;
+}
+
 .instruction-carousel .page-content__img {
     width: 100%;
-    object-fit: cover;
-    border-radius: 8px;
-    box-shadow: var(--shadow4);
+    height: 200px;
+    object-fit: contain;
 }
 
 .instruction-carousel .page-content__h1 {
@@ -71,4 +75,51 @@
     height: 100%;
 
     stroke-width: 2.5 !important;
+}
+
+.instruction-carousel .connection-system {
+    position: relative;
+    display: block;
+    width: 100%;
+}
+
+.instruction-carousel .connection-system img {
+    display: block;
+    height: auto;
+}
+
+.instruction-carousel .connection-system::after {
+    content: '';
+    position: absolute;
+    top: 40%;
+    left: 49.5%;
+    width: 49%;
+    height: 56%;
+    box-sizing: border-box;
+    border: 2px solid var(--colorBrandStroke1);
+    border-radius: 6px;
+    pointer-events: none;
+}
+
+.instruction-carousel .connection-ports {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+    width: 100%;
+}
+
+.instruction-carousel .connection-ports figure {
+    margin: 0;
+    min-width: 0;
+}
+
+.instruction-carousel .connection-ports img {
+    width: 100%;
+    height: 140px;
+    object-fit: contain;
+}
+
+.instruction-carousel .connection-ports figcaption {
+    margin-top: 8px;
+    font-weight: 600;
 }

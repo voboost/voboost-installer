@@ -1,5 +1,5 @@
-![Кабель](/connection-step1-cable-a-a-and-c-a.jpg)
-<br>
+![Кабель](/connection-step1-cable-a-a-and-c-a.svg)
+
 # Используйте кабель USB-C — USB-A или USB-A — USB-A
 
 Убедитесь, что это кабель для передачи данных, а не только для зарядки.

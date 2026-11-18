@@ -1,138 +1,195 @@
 #!/system/bin/sh
-# verify-install.sh — verify a voboost install is complete and healthy.
-#
-# Run ON the device (under root) after `voboost-install --install`:
+# Post-boot Voboost verification. Run as root after the next natural boot:
 #   adb push scripts/verify-install.sh /data/local/tmp/
 #   adb shell su 0 sh /data/local/tmp/verify-install.sh
 #
-# Checks:
-#   1. Daemon binary present + executable
-#   2. Daemon process running
-#   3. Daemon status: state=ready, not killed/panic
-#   4. Init hook present with 644 permissions
-#   5. App installed (ru.voboost)
-#   6. App zone exists with inject.json + inject-status.json
-#   7. release-public.pem present in app config
-#   8. No status-write errors in daemon log
-#   9. start.sh + stop.sh present
-#
-# Exit codes: 0 = all checks pass, 1 = one or more checks fail.
+# This is device evidence only. It does not prove successful OEM injection or
+# physical vehicle behavior.
 set -u
 
+root_zone=/data/voboost
+hook=/system/etc/init/voboost.rc
 pass=0
 fail=0
 
-ok() { echo "[PASS] $*"; pass=$((pass+1)); }
-no() { echo "[FAIL] $*"; fail=$((fail+1)); }
+ok() { echo "[PASS] $*"; pass=$((pass + 1)); }
+no() { echo "[FAIL] $*"; fail=$((fail + 1)); }
 
-echo "=== Voboost Install Verification ==="
+echo "=== Voboost post-boot verification ==="
 
-# 1. Daemon binary
-if [ -x /data/voboost/voboost-inject ]; then
-  ok "daemon binary present + executable"
+if [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
+  ok "SELinux is Enforcing"
 else
-  no "daemon binary missing or not executable (/data/voboost/voboost-inject)"
+  no "SELinux is not Enforcing"
 fi
 
-# 2. Daemon process
-if pgrep -f /data/voboost/voboost-inject >/dev/null 2>&1; then
-  pid=$(pgrep -f /data/voboost/voboost-inject | head -1)
-  ok "daemon running (PID $pid)"
+if [ -x "$root_zone/voboost-daemon" ]; then
+  ok "daemon stable path is executable"
 else
-  no "daemon not running"
+  no "daemon stable path is missing or not executable"
 fi
 
-# 3. Daemon status
-status_file=/data/user/0/ru.voboost/inject-status.json
-if [ -f "$status_file" ]; then
-  state=$(grep -o '"state" : "[^"]*"' "$status_file" | head -1 | cut -d'"' -f4)
-  killed=$(grep -o '"killed" : [a-z]*' "$status_file" | head -1 | cut -d' ' -f3)
-  panic=$(grep -o '"panic" : [a-z]*' "$status_file" | head -1 | cut -d' ' -f3)
-  if [ "$state" = "ready" ] && [ "$killed" = "false" ] && [ "$panic" = "false" ]; then
-    ok "daemon state=ready, killed=false, panic=false"
-  else
-    no "daemon state=$state killed=$killed panic=$panic (expected ready/false/false)"
-  fi
+if ls -Z "$root_zone/voboost-daemon" 2>/dev/null | grep -q voboost_exec; then
+  ok "daemon executable has the dedicated type"
 else
-  no "status file missing ($status_file)"
+  no "daemon executable lacks the dedicated type"
 fi
 
-# 4. Init hook
-hook=/system/etc/init/voboost.rc
-if [ -f "$hook" ]; then
-  perms=$(stat -c %a "$hook" 2>/dev/null)
-  if [ "$perms" = "644" ]; then
-    ok "init hook present with 644 permissions"
-  else
-    no "init hook permissions=$perms (expected 644)"
-  fi
+daemon_pid=
+for pid in $(pidof voboost-daemon 2>/dev/null); do
+  executable=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
+  context=$(cat "/proc/$pid/attr/current" 2>/dev/null) || continue
+  case "$executable:$context" in
+    "$root_zone/voboost-daemon:u:r:voboost:s0"|"$root_zone/voboost-daemon (deleted):u:r:voboost:s0")
+      daemon_pid=$pid
+      break
+      ;;
+  esac
+done
+if [ -n "$daemon_pid" ]; then
+  ok "daemon PID $daemon_pid runs in u:r:voboost:s0"
 else
-  no "init hook missing ($hook)"
+  no "no exact daemon process runs in the dedicated domain"
 fi
 
-# 5. App installed
-if pm list packages ru.voboost 2>/dev/null | grep -q '^package:ru.voboost$'; then
-  ok "app installed (ru.voboost)"
+log_dir=$root_zone/logs
+if [ -d "$log_dir" ] \
+  && [ ! -L "$log_dir" ] \
+  && [ "$(stat -c %u:%g:%a:%h "$log_dir" 2>/dev/null)" = "0:0:700:2" ]; then
+  ok "daemon log directory has exact root:root 0700 authority"
 else
-  no "app not installed (ru.voboost)"
+  no "daemon log directory ownership, mode, link count, or path type is invalid"
 fi
 
-# 6. App zone
-app_zone=/data/user/0/ru.voboost
-if [ -d "$app_zone" ]; then
-  if [ -f "$app_zone/inject.json" ]; then
-    ok "app zone inject.json present"
-  else
-    no "app zone inject.json missing"
-  fi
-  if [ -f "$app_zone/inject-status.json" ]; then
-    ok "app zone inject-status.json present"
-  else
-    no "app zone inject-status.json missing"
-  fi
+status_file=$root_zone/status.json
+if [ -s "$status_file" ] \
+  && grep -Eq '"state"[[:space:]]*:[[:space:]]*"ready"' "$status_file" \
+  && grep -Eq '"killed"[[:space:]]*:[[:space:]]*false' "$status_file" \
+  && grep -Eq '"panic"[[:space:]]*:[[:space:]]*false' "$status_file"; then
+  ok "root status is ready without kill switch or panic quarantine"
 else
-  no "app zone missing ($app_zone)"
+  no "root status is missing or not ready"
 fi
 
-# 7. release-public.pem
-pubkey=/data/data/ru.voboost/files/config/release-public.pem
-if [ -f "$pubkey" ]; then
-  ok "release-public.pem present"
+if [ -s "$root_zone/vehicle.json" ]; then
+  ok "root vehicle profile exists"
 else
-  no "release-public.pem missing ($pubkey)"
+  no "root vehicle profile is missing"
 fi
 
-# 8. No status-write errors in daemon log
-log_file=/data/voboost/logs/inject-$(date -u +%Y-%m-%d).log
-if [ -f "$log_file" ]; then
-  errors=$(grep -c "status write.*Failed\|No such file or directory" "$log_file" 2>/dev/null)
-  if [ "$errors" = "0" ]; then
-    ok "no status-write errors in daemon log"
-  else
-    no "$errors status-write errors in daemon log"
-  fi
+if [ -s "$root_zone/generations/current" ]; then
+  generation_id=$(tr -d '\r\n' < "$root_zone/generations/current")
+  case "$generation_id" in
+    ''|*[!A-Za-z0-9._-]*) no "current generation pointer is unsafe" ;;
+    *)
+      generation=$root_zone/generations/$generation_id
+      module_ok=0
+      for module in "$generation"/agent-*.dex; do
+        [ "$module" = "$generation/agent-common.dex" ] && continue
+        [ -s "$module" ] && module_ok=1
+      done
+      if [ -s "$generation/agents.json" ] \
+        && [ "$(wc -c < "$generation/agents.json.sig" 2>/dev/null)" = 64 ] \
+        && [ -s "$generation/agent-common.dex" ] \
+        && [ "$module_ok" -eq 1 ]; then
+        ok "current immutable generation has catalog, signature, common runtime and agent modules; daemon ready state is the semantic authority"
+      else
+        no "current immutable generation is incomplete"
+      fi
+      ;;
+  esac
 else
-  ok "no daemon log yet (fresh start)"
+  no "current generation pointer is missing"
 fi
 
-# 9. start.sh + stop.sh
-if [ -x /data/voboost/start.sh ]; then
-  ok "start.sh present + executable"
+daemon_service=$(sed -n '/^service voboost-daemon /,/^$/p' "$hook" 2>/dev/null)
+uninstall_service=$(sed -n '/^service voboost-uninstall /,/^$/p' "$hook" 2>/dev/null)
+if [ -s "$hook" ] \
+  && printf '%s\n' "$daemon_service" | grep -qF "service voboost-daemon $root_zone/voboost-daemon" \
+  && printf '%s\n' "$daemon_service" | grep -qF 'seclabel u:r:voboost:s0' \
+  && ! printf '%s\n' "$daemon_service" | grep -Eq '(/system/bin/sh|start\.sh|oneshot|disabled)' \
+  && printf '%s\n' "$uninstall_service" | grep -qF "service voboost-uninstall $root_zone/voboost-uninstall" \
+  && printf '%s\n' "$uninstall_service" | grep -qF 'seclabel u:r:voboost_uninstall:s0' \
+  && printf '%s\n' "$uninstall_service" | grep -qF 'disabled' \
+  && ! printf '%s\n' "$uninstall_service" | grep -Eq '(/system/bin/sh|start\.sh|oneshot)' \
+  && grep -qF 'on post-fs-data' "$hook" \
+  && grep -qF 'start voboost-daemon' "$hook"; then
+  ok "init services use distinct restartable domains"
 else
-  no "start.sh missing or not executable"
-fi
-if [ -x /data/voboost/stop.sh ]; then
-  ok "stop.sh present + executable"
-else
-  no "stop.sh missing or not executable"
+  no "init integration does not match the production service contract"
 fi
 
-echo ""
+native_ok=1
+for path in \
+  "$root_zone/libimplant-arm64-v8a.so" \
+  "$root_zone/libimplant-armeabi-v7a.so" \
+  "$root_zone/voboost.json"; do
+  [ -s "$path" ] || native_ok=0
+done
+if [ "$native_ok" -eq 1 ] \
+  && [ "$(wc -c < "$root_zone/voboost.json.sig" 2>/dev/null)" = 64 ]; then
+  ok "flat native runtime and signed product manifest are complete"
+else
+  no "flat native runtime or signed product manifest is incomplete"
+fi
+
+# The in-car uninstall binary voboost-uninstall (restartable, init-triggered,
+# root): without it the in-car uninstall path cannot run, so its presence +
+# exec bit + SELinux label are part of a complete install.
+uninstall_bin=$root_zone/voboost-uninstall
+if [ "$(stat -c %u:%g:%a:%h "$uninstall_bin" 2>/dev/null)" = "0:0:755:1" ]; then
+  ok "voboost-uninstall is executable"
+else
+  no "voboost-uninstall is missing or not executable"
+fi
+if ls -Z "$uninstall_bin" 2>/dev/null | grep -q voboost_uninstall_exec; then
+  ok "voboost-uninstall has the dedicated type"
+else
+  no "voboost-uninstall lacks the dedicated type"
+fi
+
+if "$uninstall_bin" --check-committed >/dev/null 2>&1; then
+  ok "signed native authority accepts the committed install inventory"
+else
+  no "signed native authority rejects the committed install inventory"
+fi
+
+# The signed SELinux policy patcher remains system_file so fixed provisioning
+# operations do not enter either Voboost domain. The production init hook does
+# not execute it; the mandatory reboot loads the patched precompiled policy.
+patcher=/data/voboost/voboost-selinux
+if [ "$(stat -c %u:%g:%a:%h "$patcher" 2>/dev/null)" = "0:0:755:1" ]; then
+  ok "SELinux policy patcher is executable"
+else
+  no "SELinux policy patcher is missing or not executable"
+fi
+if ls -Z "$patcher" 2>/dev/null | grep -q 'u:object_r:system_file:s0'; then
+  ok "SELinux policy patcher retains the stock system_file type"
+else
+  no "SELinux policy patcher has an unsafe executable type"
+fi
+
+if pm path ru.voboost >/dev/null 2>&1; then
+  ok "headless ru.voboost package is installed"
+else
+  no "ru.voboost package is not installed"
+fi
+
+legacy_ok=1
+for path in \
+  "$root_zone/shared" \
+  "$root_zone/start.sh" \
+  "$root_zone/stop.sh" \
+  /data/user/0/ru.voboost/inject.json \
+  /data/user/0/ru.voboost/inject-status.json \
+  /data/user/0/ru.voboost/events.json; do
+  [ ! -e "$path" ] && [ ! -L "$path" ] || legacy_ok=0
+done
+if [ "$legacy_ok" -eq 1 ]; then
+  ok "no legacy shared, helper-script or app-mirror runtime remains"
+else
+  no "legacy runtime artifacts are still present"
+fi
+
 echo "=== Results: $pass passed, $fail failed ==="
-if [ "$fail" -eq 0 ]; then
-  echo "ALL CHECKS PASS"
-  exit 0
-else
-  echo "SOME CHECKS FAILED"
-  exit 1
-fi
+[ "$fail" -eq 0 ]

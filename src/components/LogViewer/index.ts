@@ -1,1 +1,1 @@
-export * from './LogViewer';
+export * from './LogText';

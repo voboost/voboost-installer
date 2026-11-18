@@ -4,10 +4,3 @@ export interface AdbDevice {
     model?: string;
     product?: string;
 }
-
-export interface CommandResult {
-    success: boolean;
-    exitCode: number | null;
-    stdout: string;
-    stderr: string;
-}

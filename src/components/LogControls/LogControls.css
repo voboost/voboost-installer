@@ -4,8 +4,15 @@
     align-items: center;
 }
 
+.log-controls__copy.action-button.fui-Button {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    padding: 0;
+}
+
 /* Fix tooltip font size to match main text - target Fluent UI tooltip */
-[role="tooltip"] {
+[role='tooltip'] {
     font-size: 16px !important;
     line-height: 1.5 !important;
 }

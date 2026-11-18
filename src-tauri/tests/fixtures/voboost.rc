@@ -1,0 +1,49 @@
+# voboost.rc — canonical Android init service definition.
+#
+# The daemon starts at post-fs-data, before ordinary applications, and remains
+# owned/restarted by Android init. It is deliberately neither `oneshot` nor
+# `disabled`; daemon update and crash recovery use the same service.
+# Exit 75 is the daemon's intentional post-activation handoff. Android init
+# applies its ordinary restart policy; no `onrestart` action reboots multimedia
+# or signals an OEM target.
+#
+# The SELinux domain transition (voboost_exec -> voboost) is defined by
+# selinux/voboost.te and file_contexts.
+
+# Restartable in-car uninstall binary voboost-uninstall (docs/developer/uninstall).
+service voboost-uninstall /data/voboost/voboost-uninstall
+    class late_start
+    user root
+    group root
+    disabled
+    seclabel u:r:voboost_uninstall:s0
+
+# These terminal services are parsed while the patched policy is loaded. They
+# remain in init memory while the signed uninstall transaction removes its own
+# files. The successor is inert in steady state because committed uninstall
+# authority still exists.
+service voboost-uninstall-watchdog /data/voboost/voboost-uninstall --watch-uninstall
+    class late_start
+    user root
+    group root
+    disabled
+    shutdown critical
+    seclabel u:r:voboost_uninstall:s0
+
+service voboost-uninstall-successor /data/voboost/voboost-uninstall --complete-uninstall
+    class late_start
+    user root
+    group root
+    disabled
+    shutdown critical
+    seclabel u:r:voboost_uninstall:s0
+
+on post-fs-data
+    start voboost-daemon
+
+service voboost-daemon /data/voboost/voboost-daemon
+    class late_start
+    user root
+    group root
+    seclabel u:r:voboost:s0
+    writepid /data/voboost/run/pid

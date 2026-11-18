@@ -1,34 +1,53 @@
 [package]
-name = "voboost-install"
+license = "MIT"
+name = "voboost-installer"
 version = "1.0.0-beta1"
 description = "Voboost Installer"
 authors = ["Voboost Team"]
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.97"
+autobins = false
 
 [lib]
-name = "voboost_install_lib"
+name = "voboost_installer_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "voboost-installer-cli"
+path = "src/bin/voboost-installer-cli.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "voboost-installer"
+path = "src/main.rs"
+required-features = ["desktop"]
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
+base64ct = { version = "1", default-features = false, features = ["alloc"] }
+
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+libc = "0.2"
+pkcs8 = { version = "0.10", features = ["pem", "alloc"] }
+sha2 = "0.10"
 
 [dependencies]
-tauri = { version = "2", features = ["devtools"] }
-tauri-plugin-os = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-cli = "2"
-tauri-plugin-clipboard-manager = "2"
+voboost-contract-core = { path = "../../voboost-inject/common/contracts", version = "=1.0.0" }
+voboost-qconn = { path = "../../voboost-inject/common/qconn", version = "=1.0.0" }
+tauri-plugin-wdio-webdriver = { version = "=1.5.0", optional = true }
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus"], optional = true }
+tauri-plugin-os = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+arboard = { version = "=3.6.1", default-features = false, features = ["wayland-data-control"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 sha2 = "0.10"
 hex = "0.4"
-tokio = { version = "1", features = ["full"] }
-futures-util = "0.3"
-chrono = { version = "0.4", features = ["serde"] }
-thiserror = "2"
-log = "0.4"
+libc = "0.2"
+getrandom = { version = "0.3", optional = true }
+semver = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "io-std", "process", "sync", "time", "macros"], optional = true }
+chrono = { version = "0.4", features = ["serde"], optional = true }
 # Unified OTA manifest signature verification (ed25519 detached signature over
 # the exact bytes of releases/manifest.json). The public key is a PEM
 # SubjectPublicKeyInfo (ed25519) embedded at build time via include_bytes!.
@@ -38,13 +57,44 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 pkcs8 = { version = "0.10", features = ["pem", "alloc"] }
 base64ct = { version = "1", default-features = false, features = ["alloc"] }
 
+[target.'cfg(unix)'.dependencies]
+voboost-shared = { path = "../../voboost-inject/shared", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+
 [features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
+default = ["desktop", "custom-protocol"]
+emulator-driver = ["desktop"]
+gui-test = ["desktop", "dep:tauri-plugin-wdio-webdriver", "tauri/dynamic-acl"]
+desktop = [
+    "dep:voboost-shared",
+    "dep:tauri-build",
+    "dep:tauri",
+    "dep:tauri-plugin-os",
+    "dep:tauri-plugin-dialog",
+    "dep:arboard",
+    "dep:getrandom",
+    "dep:tokio",
+    "dep:chrono",
+]
+cli = ["dep:getrandom", "dep:chrono"]
+custom-protocol = ["desktop", "tauri/custom-protocol"]
+
+[profile.dev]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = false
+debug-assertions = false
+overflow-checks = false
+incremental = false
+panic = "abort"
 
 [profile.release]
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = "z"
 strip = true

@@ -1,0 +1,5 @@
+fn apply_root_zone
+create canonical state directory
+Permissions::from_mode(0o700)
+STOCK_DATA_CONTEXT
+fn initial_trust_state_bytes
