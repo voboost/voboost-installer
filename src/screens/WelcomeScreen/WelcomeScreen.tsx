@@ -1,10 +1,11 @@
-import React, { useEffect } from 'react';
+import { ActionButton } from '../../components/ActionButton/ActionButton';
 import { useWizard } from 'react-use-wizard';
-import { Button } from '@fluentui/react-components';
 import { useTranslation } from 'react-i18next';
 import { LanguageSelector } from '../../components/LanguageSelector';
 import { Logo } from '../../components/Logo';
-import { exitApp } from '../../services/platform';
+import { LogControls } from '../../components/LogControls';
+import { LogText } from '../../components/LogViewer/LogText';
+import { requestAppExit } from '../../services/platform';
 import { useSharedStyles } from '../../styles/shared';
 import { useAppStore } from '../../store';
 import { injectBemClasses } from '../../utils/injectBemClasses';
@@ -15,12 +16,8 @@ import './WelcomeScreen.css';
 export function WelcomeScreen() {
     const sharedStyles = useSharedStyles();
     const { t } = useTranslation();
-    const { language, addLogEntry } = useAppStore();
+    const { language, addLogEntry, showGlobalLog, installLog } = useAppStore();
     const { nextStep } = useWizard();
-    useEffect(() => {
-        addLogEntry({ level: 'info', message: 'Welcome screen shown' });
-    }, [addLogEntry]);
-
     const content = getContent('welcome', language);
 
     return (
@@ -31,21 +28,30 @@ export function WelcomeScreen() {
                 </div>
 
                 <div className="welcome-content">
-                    <div dangerouslySetInnerHTML={{ __html: injectBemClasses(content, 'page-content') }} />
+                    {showGlobalLog ? (
+                        <LogText logs={installLog} />
+                    ) : (
+                        <div
+                            dangerouslySetInnerHTML={{
+                                __html: injectBemClasses(content, 'page-content'),
+                            }}
+                        />
+                    )}
                 </div>
             </div>
 
             <div className="welcome-footer">
                 <div className="welcome-footer__sidebar">
-                    <Button size="large" onClick={() => exitApp(0)}>
+                    <ActionButton size="large" onClick={() => requestAppExit()}>
                         {t('common.exit', 'Exit')}
-                    </Button>
+                    </ActionButton>
+                    <LogControls />
                 </div>
 
                 <div className="welcome-footer__content">
                     <LanguageSelector className="welcome-screen__dropdown" />
 
-                    <Button
+                    <ActionButton
                         appearance="primary"
                         size="large"
                         onClick={() => {
@@ -55,7 +61,7 @@ export function WelcomeScreen() {
                         className={sharedStyles.primaryButton}
                     >
                         {t('welcome.button', 'Start Installation')}
-                    </Button>
+                    </ActionButton>
                 </div>
             </div>
         </div>

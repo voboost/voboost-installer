@@ -1,0 +1,37 @@
+.unknown-installation {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.unknown-installation__header,
+.unknown-installation__footer {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.unknown-installation__header {
+    min-height: 96px;
+    padding: 0 24px;
+    border-bottom: 1px solid var(--colorNeutralStroke1);
+}
+
+.unknown-installation__logo {
+    height: 48px;
+}
+
+.unknown-installation__content {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding-top: 24px;
+}
+
+.unknown-installation__footer {
+    width: 100%;
+}
+
+.unknown-installation__footer > :last-child {
+    margin-left: auto;
+}

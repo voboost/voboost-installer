@@ -1,6 +1,14 @@
-![USB Connection](/connection-step2-plug-in-cable.jpg)
-<br>
-# Connect the laptop to the car with the cable
+# Connect the cable to the vehicle
 
-Insert the USB-A (standard USB) connector into the car's USB port between the driver and passenger seats.<br>
-If you have two standard USB ports, use the one closer to the driver.
+The ports are in the compartment below the centre console. On the Free 2021–2023, use the left USB-A port; on the Free 2024–2025, use the right USB-A port.
+
+<div class="connection-ports">
+  <figure>
+    <img src="/connection-step2-free-a9.png" alt="USB ports on the Free 2021–2023: use the left USB-A port">
+    <figcaption>Free 2021–2023 — left USB-A</figcaption>
+  </figure>
+  <figure>
+    <img src="/connection-step2-free-a11.png" alt="USB ports on the Free 2024–2025: use the right USB-A port">
+    <figcaption>Free 2024–2025 — right USB-A</figcaption>
+  </figure>
+</div>

@@ -1,0 +1,3 @@
+pub fn publish_desktop_request
+write_atomic(DESKTOP_REQUEST_FILE, b"", 0o600)
+desktop_request_directory()

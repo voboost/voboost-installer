@@ -1,0 +1,33 @@
+.startup-screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.startup-screen__header {
+    display: flex;
+    align-items: center;
+    height: 96px;
+    padding: 0 24px;
+    border-bottom: 1px solid var(--colorNeutralStroke1);
+}
+
+.startup-screen__logo {
+    height: 48px;
+}
+
+.startup-screen__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    text-align: center;
+}
+
+.startup-screen__footer {
+    display: flex;
+    width: 100%;
+    justify-content: space-between;
+}

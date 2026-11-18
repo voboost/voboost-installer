@@ -1,10 +1,13 @@
-![Cable](/connection-step1-cable-a-a-and-c-a.jpg)
-<br>
+![Cable](/connection-step1-cable-a-a-and-c-a.svg)
+
 # Install ADB and use a USB-C to USB-A or USB-A to USB-A cable
 
-Install the Android platform tools (ADB) with your package manager:<br>
-Debian/Ubuntu: `sudo apt install android-tools-adb`<br>
-Fedora: `sudo dnf install android-tools`<br>
-Arch: `sudo pacman -S android-tools`
+Install system ADB with your distribution's package manager:
 
-Use a data transfer cable (not a charging-only cable).
+- Debian or Ubuntu — `sudo apt install android-tools-adb`
+- Fedora — `sudo dnf install android-tools`
+- Arch Linux — `sudo pacman -S android-tools`
+
+Check the installation with `adb version`.
+
+Use a data cable, not a charging-only cable.

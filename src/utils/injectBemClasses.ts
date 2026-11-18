@@ -33,7 +33,7 @@ export function injectBemClasses(html: string, block: string): string {
     for (const [tag, className] of Object.entries(tagMap)) {
         // Match opening tags, preserving existing attributes
         const regex = new RegExp(`<${tag}(\\s|>)`, 'gi');
-        result = result.replace(regex, (match, after) => {
+        result = result.replace(regex, (_match, after) => {
             if (after === '>') {
                 return `<${tag} class="${className}">`;
             }

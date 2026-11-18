@@ -1,3 +1,3 @@
-# Connect to Vehicle
+# Connect to the vehicle
 
-Please connect your laptop to the vehicle's USB port. Ensure that ADB debugging is enabled in the multimedia system settings.
+Connect the computer to the vehicle's USB port with a data cable. Make sure USB debugging is enabled in the multimedia-system settings.

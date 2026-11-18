@@ -1,6 +1,6 @@
 {
     "app": {
-        "title": "Voboost Installer",
+        "title": "voboost-installer",
         "version": "Version {{version}}"
     },
     "common": {
@@ -10,82 +10,173 @@
         "exit": "Exit",
         "finish": "Finish",
         "retry": "Retry",
+        "retrying": "Retrying operation...",
         "close": "Close",
         "copyLog": "Copy Log",
         "showLog": "Show Log",
         "hideLog": "Hide Log",
-        "copied": "Copied!",
+        "copied": "Copied",
+        "copyFailed": "Copy failed",
+        "copyToClipboard": "Copy to clipboard",
+        "viewLog": "View log",
+        "installationLog": "Installation log",
+        "log": "Log",
         "loading": "Loading...",
         "error": "Error",
         "success": "Success",
-        "uninstall": "Uninstall"
+        "uninstall": "Uninstall",
+        "restore": "Restore"
     },
     "steps": {
-        "license": "License",
-        "download": "Download",
         "connect": "Connect",
         "install": "Install",
         "done": "Done"
     },
-    "eula": {
-        "title": "License Agreement",
-        "subtitle": "To proceed with the installation of the Voboost software modifications onto your Voyah multimedia system, you must read and agree to the following terms and conditions:",
-        "accept": "I accept the license agreement",
-        "mustAccept": "You must accept the license agreement to continue",
-        "scrollToRead": "Scroll to read the full agreement"
-    },
     "welcome": {
-        "title": "Voboost Install",
-        "description": "We are about to install the Voboost application onto your vehicle.",
-        "description2": "This software significantly expands your multimedia system's capabilities.",
+        "title": "Voboost for your Voyah",
+        "description": "Install the app, restore it after a stock firmware update, or remove it together with the changes it made.",
+        "description2": "You will need a USB data cable to connect your computer to the vehicle.",
         "learnMore": "You can read more details about the features at voboost.ru/features",
         "learnMoreDesc": "You can read more details about the features at ",
-        "button": "Start Installation"
+        "button": "Continue"
     },
-    "download": {
-        "title": "Select Version",
-        "subtitle": "Select a version to install from the list below, which is loaded from the signed OTA manifest on github.com. Or select a manifest.json file, or a local APK.",
-        "track": "Track",
-        "track_production": "Production",
-        "track_testing": "Testing",
-        "track_dev": "Dev",
-        "releaseDate": "Released {{date}}",
-        "fileSize": "{{size}}",
-        "changelog": "What's new",
-        "button": "Download APK",
-        "downloading": "Downloading...",
-        "downloadProgress": "{{downloaded}} / {{total}}",
-        "verifying": "Verifying...",
-        "ready": "Ready to install. APK downloaded and verified successfully.",
-        "alreadyDownloaded": "Already downloaded",
-        "selectVersion": "Select a version to download",
-        "localJson": "Choose manifest.json",
-        "localApk": "Choose local APK",
-        "noReleases": "No releases available",
-        "fetchError": "Failed to fetch or verify the OTA manifest. Please check your internet connection.",
-        "downloadError": "Download failed",
-        "hashMismatch": "File verification failed. Please try again."
+    "logs": {
+        "download": "Download logs",
+        "downloading": "Downloading logs...",
+        "saved": "Logs saved to {{path}}",
+        "partial": "Partial diagnostics saved to {{path}}. Missing or incomplete sources: {{reason}}",
+        "failedDevice": "Device diagnostics failed. Archive: {{path}}. Installer log: {{installerLogPath}}. {{reason}}",
+        "failed": "Could not download logs: {{reason}}"
     },
     "connection": {
+        "checkingCompatibility": "Checking vehicle compatibility…",
+        "unsupportedCompatibility": "Compatibility could not be confirmed. Installation is unavailable for this vehicle.",
         "title": "Connect Your Vehicle",
-        "subtitle": "Follow these steps to connect your car's head unit"
+        "subtitle": "Follow these steps to connect your car's head unit",
+        "platformLoading": "Choosing connection instructions…",
+        "platformError": "Could not choose connection instructions: {{reason}}",
+        "searching": "Searching for the vehicle…",
+        "connected": "Connected",
+        "unauthorized": "Vehicle found. Approve USB debugging on the vehicle screen.",
+        "error": "Could not connect to the vehicle."
     },
     "install": {
         "title": "Installing Voboost",
-        "subtitle": "Applying modifications to the vehicle multimedia unit",
+        "subtitle": "Do not disconnect the cable or turn off the vehicle until installation finishes.",
         "button": "Start Installation",
-        "success": "Installation completed successfully!"
+        "success": "Installation complete.",
+        "warnings": "The operation finished with warnings. Review them before continuing.",
+        "stages": "Installation progress"
+    },
+    "uninstall": {
+        "partial": "Android cleanup is complete. The instrument cluster still requires verification or recovery. Removal is not yet complete.",
+        "button": "Start Uninstall",
+        "success": "Removal complete."
+    },
+    "restore": {
+        "button": "Start Restore",
+        "success": "Restoration complete."
     },
     "complete": {
-        "title": "Installation Complete!",
-        "subtitle": "Voboost has been successfully installed on your vehicle.",
+        "title": "Installation complete",
+        "subtitle": "You can disconnect the cable.",
         "button": "Finish",
         "nextSteps": "What's next?",
-        "instructions": "The system will automatically reboot if it hasn't already. Once booted, you will find the Voboost application in your app drawer."
+        "instructions": "Open the Voboost tab in the vehicle settings and enable the features you want."
+    },
+    "inspection": {
+        "checking": "Checking the connected vehicle…",
+        "retry": "Check again",
+        "unknownTitle": "Could not check the vehicle",
+        "unknownDescription": "Check the USB cable and approve USB debugging on the vehicle screen, then try again. Actions will become available after the check succeeds."
+    },
+    "operation": {
+        "title": "Current operation",
+        "kind": "Operation",
+        "phase": "Current phase",
+        "state": "State",
+        "retryUnavailable": "This operation cannot be retried from the computer. Check the log for details.",
+        "kinds": {
+            "install": "Install",
+            "update": "Update",
+            "restore": "Restore",
+            "uninstall": "Uninstall"
+        },
+        "outcomes": {
+            "running": "Running",
+            "reboot-required": "Waiting for a restart",
+            "failed": "Failed"
+        }
+    },
+    "management": {
+        "title": "Voboost Management",
+        "subtitle": "Voboost on the connected vehicle",
+        "facts": "Installation information",
+        "actions": "Available management actions",
+        "device": "Connected vehicle",
+        "installedVersion": "Installed Voboost version",
+        "installerVersion": "Installer version",
+        "health": "Health",
+        "startupMode": "Startup mode",
+        "daemon": "Background service",
+        "content": "Installed files",
+        "generation": "Active generation",
+        "contentValues": {
+            "same": "Matches this installer",
+            "different": "Differs from this installer",
+            "unknown": "Unknown"
+        },
+        "lastOperation": "Last completed operation",
+        "notObserved": "No information",
+        "healthValues": {
+            "healthy": "Working",
+            "degraded": "Needs restoration",
+            "unrecoverable": "Cannot restore"
+        },
+        "daemonValues": {
+            "running": "Running",
+            "stopped": "Stopped",
+            "unavailable": "Unavailable",
+            "unknown": "Unknown"
+        },
+        "modes": {
+            "interface": "With the Voboost tab",
+            "hidden": "Without the Voboost tab",
+            "none": "Do not start"
+        },
+        "modeTitle": "Startup mode",
+        "modeDescription": "Choose how Voboost starts when the vehicle turns on.",
+        "applyMode": "Apply mode",
+        "restoreTitle": "Restore after a firmware update",
+        "restoreDescription": "Restore Voboost after a stock firmware update.",
+        "restoreConfirmTitle": "Restore Voboost?",
+        "restoreConfirm": "The current stock firmware will be used as the starting point when restoring or removing Voboost. Continue only after the firmware update is complete.",
+        "logsTitle": "Diagnostic logs",
+        "logsDescription": "Save a log archive to help diagnose problems.",
+        "uninstallTitle": "Uninstall Voboost",
+        "uninstallDescription": "Remove Voboost and the changes it made.",
+        "uninstallConfirmTitle": "Uninstall Voboost?",
+        "uninstallConfirm": "Voboost and the changes it made will be removed. Keep the cable connected until removal finishes.",
+        "results": {
+            "mode": "Startup mode saved for the next vehicle start.",
+            "restore": "Voboost restored.",
+            "uninstall": "Voboost removed."
+        },
+        "technicalDetails": "Technical details",
+        "reinstallTitle": "Reinstall",
+        "reinstallDescription": "Install the version included in this installer and keep your settings."
     },
     "language": {
         "select": "Language",
         "en": "English",
         "ru": "Русский"
+    },
+    "milestones": {
+        "prepare": "Preparing the vehicle",
+        "transfer": "Transferring installation files",
+        "apply": "Applying changes",
+        "restart": "Restarting; waiting for connection",
+        "verify": "Checking the result",
+        "cleanup": "Removing temporary files"
     }
 }

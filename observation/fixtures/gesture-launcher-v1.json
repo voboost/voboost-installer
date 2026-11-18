@@ -1,0 +1,2 @@
+{"action":"tap","x":72,"y":663,"expectedWindow":{"id":38,"windowType":1,"bounds":"[0,0][1920,720]","title":"module-widget","packageName":"com.qinggan.app.launcher","captureEndUptimeMs":"93680","displayId":0},"expectedTarget":{"windowBounds":"[0,0][145,720]","windowTitle":"","rootPackage":"com.qinggan.app.launcher","className":"android.widget.RadioButton","windowId":32,"windowType":-1,"packageName":"com.qinggan.app.launcher","bounds":"[14,618][130,708]","resource":"com.qinggan.app.launcher:id/screen_up_all_app_icon","text":""}}
+

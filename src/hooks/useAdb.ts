@@ -7,6 +7,7 @@ const POLL_INTERVAL = 2000; // 2 seconds
 export function useAdbDevices() {
     const [devices, setDevices] = useState<AdbDevice[]>([]);
     const [isPolling, setIsPolling] = useState(false);
+    const [hasPolled, setHasPolled] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     // Refs to prevent race conditions
@@ -15,6 +16,7 @@ export function useAdbDevices() {
 
     const startPolling = useCallback(async () => {
         setIsPolling(true);
+        setHasPolled(false);
         isPollingRef.current = true;
         setError(null);
 
@@ -24,6 +26,7 @@ export function useAdbDevices() {
             if (isMountedRef.current) {
                 setError('Failed to start ADB server');
                 setIsPolling(false);
+                setHasPolled(true);
                 isPollingRef.current = false;
             }
             return;
@@ -62,6 +65,7 @@ export function useAdbDevices() {
                     setError('Failed to get devices');
                 }
             } finally {
+                if (isMountedRef.current && isPollingRef.current) setHasPolled(true);
                 isPollInProgress = false;
             }
         };
@@ -75,15 +79,25 @@ export function useAdbDevices() {
         };
     }, [isPolling]);
 
-    const connectedDevice = devices.find(d => d.state === 'device');
-    const unauthorizedDevice = devices.find(d => d.state === 'unauthorized');
+    const readyDevices = devices.filter((device) => device.state === 'device');
+    // Never select an implicit first target. Rust repeats this exact-one check
+    // immediately before the first privileged mutation.
+    const connectedDevice = readyDevices.length === 1 ? readyDevices[0] : undefined;
+    const unauthorizedDevice = devices.find((d) => d.state === 'unauthorized');
+    const deviceSelectionError =
+        readyDevices.length > 1
+            ? `Multiple authorized devices connected (${readyDevices
+                  .map((device) => device.serial)
+                  .join(', ')})`
+            : null;
 
     return {
         devices,
         connectedDevice,
         unauthorizedDevice,
         isPolling,
-        error,
+        hasPolled,
+        error: error ?? deviceSelectionError,
         startPolling,
         stopPolling,
     };

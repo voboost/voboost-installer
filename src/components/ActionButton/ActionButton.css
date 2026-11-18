@@ -1,0 +1,6 @@
+.action-button.fui-Button {
+    width: max-content;
+    min-width: 96px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}

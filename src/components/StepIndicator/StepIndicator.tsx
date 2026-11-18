@@ -1,4 +1,3 @@
-import React from 'react';
 import { Checkmark24Filled } from '@fluentui/react-icons';
 import './StepIndicator.css';
 
@@ -22,13 +21,11 @@ export function StepIndicator({ steps, currentStep }: StepIndicatorProps) {
                     aria-current={index === currentStep ? 'step' : undefined}
                 >
                     <div className="step-indicator__number">
-                        {index < currentStep ? (
-                            <Checkmark24Filled />
-                        ) : (
-                            index + 1
-                        )}
+                        {index < currentStep ? <Checkmark24Filled /> : index + 1}
                     </div>
-                    <span className="step-indicator__label" data-text={step.label}>{step.label}</span>
+                    <span className="step-indicator__label" data-text={step.label}>
+                        {step.label}
+                    </span>
                     {index < steps.length - 1 && <div className="step-indicator__connector" />}
                 </div>
             ))}

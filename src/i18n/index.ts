@@ -4,19 +4,17 @@ import en from './en.json';
 import ru from './ru.json';
 import { detectSystemLanguage } from '../services/locale';
 
-i18n
-    .use(initReactI18next)
-    .init({
-        resources: {
-            en: { translation: en },
-            ru: { translation: ru },
-        },
-        lng: 'en',
-        fallbackLng: 'en',
-        interpolation: {
-            escapeValue: false,
-        },
-    });
+i18n.use(initReactI18next).init({
+    resources: {
+        en: { translation: en },
+        ru: { translation: ru },
+    },
+    lng: 'en',
+    fallbackLng: 'en',
+    interpolation: {
+        escapeValue: false,
+    },
+});
 
 export async function initLanguage(): Promise<string> {
     const lang = await detectSystemLanguage();

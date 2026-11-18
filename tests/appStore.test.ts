@@ -17,40 +17,6 @@ describe('AppStore', () => {
         });
     });
 
-    describe('EULA', () => {
-        it('should not be accepted by default', () => {
-            expect(useAppStore.getState().eulaAccepted).toBe(false);
-        });
-
-        it('should enable next when accepted', () => {
-            useAppStore.getState().setEulaAccepted(true);
-            expect(useAppStore.getState().eulaAccepted).toBe(true);
-            expect(useAppStore.getState().canGoNext).toBe(true);
-        });
-    });
-
-    describe('download', () => {
-        it('should track download progress', () => {
-            useAppStore.getState().setDownloadProgress(50);
-            useAppStore.getState().setDownloadedBytes(5000000);
-            useAppStore.getState().setTotalBytes(10000000);
-
-            expect(useAppStore.getState().downloadProgress).toBe(50);
-            expect(useAppStore.getState().downloadedBytes).toBe(5000000);
-        });
-
-        it('should default the release track to production', () => {
-            expect(useAppStore.getState().selectedTrack).toBe('production');
-        });
-
-        it('should change the selected track', () => {
-            useAppStore.getState().setSelectedTrack('testing');
-            expect(useAppStore.getState().selectedTrack).toBe('testing');
-            useAppStore.getState().setSelectedTrack('dev');
-            expect(useAppStore.getState().selectedTrack).toBe('dev');
-        });
-    });
-
     describe('installation log', () => {
         it('should add log entries with timestamp', () => {
             useAppStore.getState().addLogEntry({ level: 'info', message: 'Test message' });
@@ -78,12 +44,22 @@ describe('AppStore', () => {
         });
     });
 
+    it('retains explicit reinstall during discovery gaps and revokes it on another device', () => {
+        useAppStore.setState({ reinstallSerial: 'vehicle-1' });
+        useAppStore.getState().setConnectedDevice(null);
+        expect(useAppStore.getState().reinstallSerial).toBe('vehicle-1');
+        useAppStore.getState().setConnectedDevice({ serial: 'vehicle-1', state: 'device' });
+        expect(useAppStore.getState().reinstallSerial).toBe('vehicle-1');
+        useAppStore.getState().setConnectedDevice({ serial: 'vehicle-2', state: 'device' });
+        expect(useAppStore.getState().reinstallSerial).toBeNull();
+    });
+
     describe('wizard navigation', () => {
         it('should handle step changes and goNext flags', () => {
             expect(useAppStore.getState().currentStep).toBe('welcome');
 
-            useAppStore.getState().setCurrentStep('download');
-            expect(useAppStore.getState().currentStep).toBe('download');
+            useAppStore.getState().setCurrentStep('connection');
+            expect(useAppStore.getState().currentStep).toBe('connection');
 
             expect(useAppStore.getState().canGoNext).toBe(false);
             useAppStore.getState().setCanGoNext(true);
@@ -94,8 +70,18 @@ describe('AppStore', () => {
     describe('install steps', () => {
         it('should store and replace install steps', () => {
             const steps = [
-                { id: 'root', label: 'Root', status: 'pending' as const },
-                { id: 'install-apk', label: 'Install APK', status: 'pending' as const },
+                {
+                    id: 'root',
+                    executionKey: 'install:0:root',
+                    label: 'Root',
+                    status: 'pending' as const,
+                },
+                {
+                    id: 'install-apk',
+                    executionKey: 'install:1:install-apk',
+                    label: 'Install APK',
+                    status: 'pending' as const,
+                },
             ];
             useAppStore.getState().setInstallSteps(steps);
             expect(useAppStore.getState().installSteps).toHaveLength(2);
@@ -103,7 +89,12 @@ describe('AppStore', () => {
 
             // Replace with a different list.
             useAppStore.getState().setInstallSteps([
-                { id: 'reboot', label: 'Reboot', status: 'pending' },
+                {
+                    id: 'reboot',
+                    executionKey: 'uninstall:0:reboot',
+                    label: 'Reboot',
+                    status: 'pending',
+                },
             ]);
             expect(useAppStore.getState().installSteps).toHaveLength(1);
             expect(useAppStore.getState().installSteps[0].id).toBe('reboot');
@@ -161,8 +152,6 @@ describe('AppStore', () => {
             // Mutate a spread of fields.
             useAppStore.getState().setLanguage('ru');
             useAppStore.getState().setCurrentStep('install');
-            useAppStore.getState().setEulaAccepted(true);
-            useAppStore.getState().setDownloadStatus('ready');
             useAppStore.getState().setInstallStatus('success');
             useAppStore.getState().setIsUninstalling(true);
             useAppStore.getState().addLogEntry({ level: 'info', message: 'log entry' });
@@ -174,15 +163,12 @@ describe('AppStore', () => {
             const s = useAppStore.getState();
             expect(s.language).toBe('en');
             expect(s.currentStep).toBe('welcome');
-            expect(s.eulaAccepted).toBe(false);
             expect(s.canGoNext).toBe(false);
-            expect(s.downloadStatus).toBe('idle');
             expect(s.installStatus).toBe('idle');
             expect(s.isUninstalling).toBe(false);
             expect(s.installLog).toHaveLength(0);
             expect(s.error).toBeNull();
             expect(s.installSteps).toHaveLength(0);
-            expect(s.apkPath).toBeNull();
             expect(s.connectedDevice).toBeNull();
         });
     });

@@ -1,0 +1,643 @@
+{
+  "schema": 1,
+  "adb_commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+  "projects": {
+    "adb": {
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9"
+    },
+    "base": {
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb"
+    },
+    "cutils": {
+      "repository": "platform/system/core",
+      "commit": "a3b721a32242006b59cb12bd62c9133632af3a2d"
+    },
+    "log": {
+      "repository": "platform/system/logging",
+      "commit": "bcac7c30d88a3773a7c0bc9f5617a23a886331fd"
+    }
+  },
+  "files": [
+    {
+      "path": "upstream/adb/adb.h",
+      "sha256": "8ede0a42711d3b664ab11d963007ef59d3f909eccecfb26a02f33a5b1cc62a7d",
+      "bytes": 8409,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "8ede0a42711d3b664ab11d963007ef59d3f909eccecfb26a02f33a5b1cc62a7d",
+      "upstream_path": "adb.h"
+    },
+    {
+      "path": "upstream/adb/adb_io.h",
+      "sha256": "8ff8c618451980c53e94a73b38036fbf97e6df17fc841eeb010693df1b6582d2",
+      "bytes": 3192,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "8ff8c618451980c53e94a73b38036fbf97e6df17fc841eeb010693df1b6582d2",
+      "upstream_path": "adb_io.h"
+    },
+    {
+      "path": "upstream/adb/adb_unique_fd.h",
+      "sha256": "4d6e315cb97113de8e7edf515fdd455ed82ae00b8d86a086375ea49b23470288",
+      "bytes": 1157,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "4d6e315cb97113de8e7edf515fdd455ed82ae00b8d86a086375ea49b23470288",
+      "upstream_path": "adb_unique_fd.h"
+    },
+    {
+      "path": "upstream/adb/client/usb.h",
+      "sha256": "064b581d39f900acf25fa53ac6c1fb3aced1eee222b4ccdfefc1968f0ea39c9f",
+      "bytes": 1573,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "064b581d39f900acf25fa53ac6c1fb3aced1eee222b4ccdfefc1968f0ea39c9f",
+      "upstream_path": "client/usb.h"
+    },
+    {
+      "path": "upstream/adb/fdevent/fdevent.h",
+      "sha256": "94c92a1328d7732fcc205b5e483637a70554a57b444f482bd5b5335aa533d750",
+      "bytes": 5142,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "94c92a1328d7732fcc205b5e483637a70554a57b444f482bd5b5335aa533d750",
+      "upstream_path": "fdevent/fdevent.h"
+    },
+    {
+      "path": "upstream/adb/fdevent/fdevent_poll.cpp",
+      "sha256": "4802d89d2d040724484a3fc97839f7889698d625b802cf3eb8ba4fc3b855d888",
+      "bytes": 6423,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "4802d89d2d040724484a3fc97839f7889698d625b802cf3eb8ba4fc3b855d888",
+      "upstream_path": "fdevent/fdevent_poll.cpp"
+    },
+    {
+      "path": "upstream/adb/shell_protocol.h",
+      "sha256": "31152fc050e8eed83fe90b1ad99ec13bc36e2d5ae049a273fa8a860b30434943",
+      "bytes": 3922,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "31152fc050e8eed83fe90b1ad99ec13bc36e2d5ae049a273fa8a860b30434943",
+      "upstream_path": "shell_protocol.h"
+    },
+    {
+      "path": "upstream/adb/shell_service_protocol.cpp",
+      "sha256": "6a041fee27de1052b26751fb2beb891fab36ff65feaba6fa652d709dbdf37486",
+      "bytes": 1703,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "6a041fee27de1052b26751fb2beb891fab36ff65feaba6fa652d709dbdf37486",
+      "upstream_path": "shell_service_protocol.cpp"
+    },
+    {
+      "path": "upstream/adb/socket.h",
+      "sha256": "4a4a5ab505d8ff75cac7437aba9b887301c75943b1291a9d0487fec5370913dd",
+      "bytes": 6843,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "4a4a5ab505d8ff75cac7437aba9b887301c75943b1291a9d0487fec5370913dd",
+      "upstream_path": "socket.h"
+    },
+    {
+      "path": "upstream/adb/transport.h",
+      "sha256": "ce5e8d8436cf4e57ecb9270f3fed39007e81d1f92af8d8f32b58ae0137f8a1ca",
+      "bytes": 18128,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "ce5e8d8436cf4e57ecb9270f3fed39007e81d1f92af8d8f32b58ae0137f8a1ca",
+      "upstream_path": "transport.h"
+    },
+    {
+      "path": "upstream/adb/adb_io.cpp",
+      "sha256": "dd7653dff085e5c211b27a3ad873497cc32c8e50fc89e2824c89d10d76bba18f",
+      "bytes": 6034,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "dd7653dff085e5c211b27a3ad873497cc32c8e50fc89e2824c89d10d76bba18f",
+      "upstream_path": "adb_io.cpp"
+    },
+    {
+      "path": "upstream/adb/adb_trace.h",
+      "sha256": "f0fdd793ac4feab2e9d5fdb1d58a6ad52239499004a261ea58dcb43e28338db9",
+      "bytes": 1735,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "f0fdd793ac4feab2e9d5fdb1d58a6ad52239499004a261ea58dcb43e28338db9",
+      "upstream_path": "adb_trace.h"
+    },
+    {
+      "path": "upstream/adb/adb_unique_fd.cpp",
+      "sha256": "d25bc4549c4264ba27b338f9806a0fbd2416dbcce514fca09caf64d426d7d0cc",
+      "bytes": 791,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "d25bc4549c4264ba27b338f9806a0fbd2416dbcce514fca09caf64d426d7d0cc",
+      "upstream_path": "adb_unique_fd.cpp"
+    },
+    {
+      "path": "upstream/adb/adb_utils.cpp",
+      "sha256": "cfb0e71d95fcfa496860e485c707d1758aee9c462cae128a3b394897a22dd5df",
+      "bytes": 10374,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "cfb0e71d95fcfa496860e485c707d1758aee9c462cae128a3b394897a22dd5df",
+      "upstream_path": "adb_utils.cpp"
+    },
+    {
+      "path": "upstream/adb/adb_utils.h",
+      "sha256": "e530c5e6519ac297f5d763b16d3370ca02cb7296be687a82b4ef4bc3b746e0d0",
+      "bytes": 3356,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "e530c5e6519ac297f5d763b16d3370ca02cb7296be687a82b4ef4bc3b746e0d0",
+      "upstream_path": "adb_utils.h"
+    },
+    {
+      "path": "upstream/adb/fdevent/fdevent_epoll.h",
+      "sha256": "bfadc59866c21ef3f1f7038c78be998f021e68568886ef0a88c69b3bcc1352e2",
+      "bytes": 1418,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "bfadc59866c21ef3f1f7038c78be998f021e68568886ef0a88c69b3bcc1352e2",
+      "upstream_path": "fdevent/fdevent_epoll.h"
+    },
+    {
+      "path": "upstream/adb/fdevent/fdevent_poll.h",
+      "sha256": "a7ae6c2a6da40d41302b5ffb79b50b53313f4da33a7ba24bc564e1030f2a4ac5",
+      "bytes": 1760,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "a7ae6c2a6da40d41302b5ffb79b50b53313f4da33a7ba24bc564e1030f2a4ac5",
+      "upstream_path": "fdevent/fdevent_poll.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps/chrono.h",
+      "sha256": "cc422ab6c0c73b53b9e83e28ca764d103e4fd1297892a980ca14f40b4c80a5bd",
+      "bytes": 692,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "cc422ab6c0c73b53b9e83e28ca764d103e4fd1297892a980ca14f40b4c80a5bd",
+      "upstream_path": "sysdeps/chrono.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps/env.cpp",
+      "sha256": "9791512387ed63a916691d9994fb087357bffea009dd47457f2a61a49fc1288f",
+      "bytes": 3004,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "9791512387ed63a916691d9994fb087357bffea009dd47457f2a61a49fc1288f",
+      "upstream_path": "sysdeps/env.cpp"
+    },
+    {
+      "path": "upstream/adb/sysdeps/env.h",
+      "sha256": "f11a8fe15f8d4508bf06310c15843e76cadf80bb89ba673d9063eb98f936e17a",
+      "bytes": 1132,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "f11a8fe15f8d4508bf06310c15843e76cadf80bb89ba673d9063eb98f936e17a",
+      "upstream_path": "sysdeps/env.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps/errno.cpp",
+      "sha256": "782e63d3d295d83063a4d2204bb162c827e87ffdcfad2461619e0cfbe99df4b3",
+      "bytes": 3067,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "782e63d3d295d83063a4d2204bb162c827e87ffdcfad2461619e0cfbe99df4b3",
+      "upstream_path": "sysdeps/errno.cpp"
+    },
+    {
+      "path": "upstream/adb/sysdeps/errno.h",
+      "sha256": "82cf35946657d62606b3f1454ff5c5e175c266c7fc031b650971f5e6d1fa9af9",
+      "bytes": 986,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "82cf35946657d62606b3f1454ff5c5e175c266c7fc031b650971f5e6d1fa9af9",
+      "upstream_path": "sysdeps/errno.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps/network.h",
+      "sha256": "46a03b74c029d155fb5f2bbd7c33b4a8a5e511ee4200a45798f864a5d1bcdb99",
+      "bytes": 810,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "46a03b74c029d155fb5f2bbd7c33b4a8a5e511ee4200a45798f864a5d1bcdb99",
+      "upstream_path": "sysdeps/network.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps/stat.h",
+      "sha256": "fc3f31c8d63ebef711a1c767621f00926b0b3b66da899edf02582d9697912208",
+      "bytes": 2080,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "fc3f31c8d63ebef711a1c767621f00926b0b3b66da899edf02582d9697912208",
+      "upstream_path": "sysdeps/stat.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps/uio.h",
+      "sha256": "281365bd22055ca1dc5d216dab113e7b0139a179cdbdd85a86f1f80d2c597a5f",
+      "bytes": 1206,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "281365bd22055ca1dc5d216dab113e7b0139a179cdbdd85a86f1f80d2c597a5f",
+      "upstream_path": "sysdeps/uio.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps.h",
+      "sha256": "deb10f98058069b1565e9cfce565e76590913dd7c009b386f1ec9c6eea748c16",
+      "bytes": 24715,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "deb10f98058069b1565e9cfce565e76590913dd7c009b386f1ec9c6eea748c16",
+      "upstream_path": "sysdeps.h"
+    },
+    {
+      "path": "upstream/adb/sysdeps_unix.cpp",
+      "sha256": "3021c9c17a01959c2ebc8dab550c3310cade0fb2dadb30083a8a603b3084a620",
+      "bytes": 4364,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "3021c9c17a01959c2ebc8dab550c3310cade0fb2dadb30083a8a603b3084a620",
+      "upstream_path": "sysdeps_unix.cpp"
+    },
+    {
+      "path": "upstream/adb/types.cpp",
+      "sha256": "1802bbfafbca986feb4f4e0626f56604ea57547440406f932664d41af15761fb",
+      "bytes": 6673,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "1802bbfafbca986feb4f4e0626f56604ea57547440406f932664d41af15761fb",
+      "upstream_path": "types.cpp"
+    },
+    {
+      "path": "upstream/adb/types.h",
+      "sha256": "5a003f46dea270f3093be463cb417ee380120d5382c10b699c31b4af03080afa",
+      "bytes": 10915,
+      "repository": "platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "5a003f46dea270f3093be463cb417ee380120d5382c10b699c31b4af03080afa",
+      "upstream_path": "types.h"
+    },
+    {
+      "path": "upstream/base/chrono_utils.cpp",
+      "sha256": "4005a18efff164275028fa779402f773f418ac6ebdcc93cdd65608d44767b35e",
+      "bytes": 1247,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "4005a18efff164275028fa779402f773f418ac6ebdcc93cdd65608d44767b35e",
+      "upstream_path": "chrono_utils.cpp"
+    },
+    {
+      "path": "upstream/base/errors_unix.cpp",
+      "sha256": "6b46cbbfcc6a47bb554a139e6814148674de70d0724e0cc49502ac2cbf98e6f0",
+      "bytes": 866,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "6b46cbbfcc6a47bb554a139e6814148674de70d0724e0cc49502ac2cbf98e6f0",
+      "upstream_path": "errors_unix.cpp"
+    },
+    {
+      "path": "upstream/base/file.cpp",
+      "sha256": "2b6cf39d94b6e3ddfa3539a5f0e86d2f3c0a28767ccda488ed0a68601f13be16",
+      "bytes": 20162,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "2b6cf39d94b6e3ddfa3539a5f0e86d2f3c0a28767ccda488ed0a68601f13be16",
+      "upstream_path": "file.cpp"
+    },
+    {
+      "path": "upstream/base/include/android-base/chrono_utils.h",
+      "sha256": "a94c5bba7cab60541a20dabaf6ba567cf93ae25a04d9e39a8689f37d1f59e4fe",
+      "bytes": 1399,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "a94c5bba7cab60541a20dabaf6ba567cf93ae25a04d9e39a8689f37d1f59e4fe",
+      "upstream_path": "include/android-base/chrono_utils.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/errno_restorer.h",
+      "sha256": "bc8ea768464dab76980399911027d82499e6438872a96a85e9d1f872e72e38d6",
+      "bytes": 1087,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "bc8ea768464dab76980399911027d82499e6438872a96a85e9d1f872e72e38d6",
+      "upstream_path": "include/android-base/errno_restorer.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/errors.h",
+      "sha256": "485fc525e16fdee9fdd08e964c353e1313ba8c0d34fcc93f274a460d524b6ca0",
+      "bytes": 6574,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "485fc525e16fdee9fdd08e964c353e1313ba8c0d34fcc93f274a460d524b6ca0",
+      "upstream_path": "include/android-base/errors.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/file.h",
+      "sha256": "b271cdfb7d03c83e5e725b5b45285b4104acc58d4c453f946408f44eea5be455",
+      "bytes": 4033,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "b271cdfb7d03c83e5e725b5b45285b4104acc58d4c453f946408f44eea5be455",
+      "upstream_path": "include/android-base/file.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/logging.h",
+      "sha256": "758cfc004bc436200ef8c25ff7e75565b1c24c3e5262bfeddcc406739b58f9ae",
+      "bytes": 21236,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "758cfc004bc436200ef8c25ff7e75565b1c24c3e5262bfeddcc406739b58f9ae",
+      "upstream_path": "include/android-base/logging.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/macros.h",
+      "sha256": "9e5fa1f156269bae41e19a6b217563904e41d7de5b8429874fd6cbadaf919171",
+      "bytes": 5716,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "9e5fa1f156269bae41e19a6b217563904e41d7de5b8429874fd6cbadaf919171",
+      "upstream_path": "include/android-base/macros.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/no_destructor.h",
+      "sha256": "b0eba0b6ec9864d3d637c26081c2bbbe355728ab4364dfa70d4661a69fdce7e6",
+      "bytes": 3168,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "b0eba0b6ec9864d3d637c26081c2bbbe355728ab4364dfa70d4661a69fdce7e6",
+      "upstream_path": "include/android-base/no_destructor.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/off64_t.h",
+      "sha256": "0a9a2d66fea5f064f3138a9208e8939cc38cfb3a9a60564f5888eb9e3d05d1ae",
+      "bytes": 761,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "0a9a2d66fea5f064f3138a9208e8939cc38cfb3a9a60564f5888eb9e3d05d1ae",
+      "upstream_path": "include/android-base/off64_t.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/parseint.h",
+      "sha256": "34fef602ce7bdb19841234811fb5746268992c8a383a0b6b1e3e0c1614c56faa",
+      "bytes": 4622,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "34fef602ce7bdb19841234811fb5746268992c8a383a0b6b1e3e0c1614c56faa",
+      "upstream_path": "include/android-base/parseint.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/parsenetaddress.h",
+      "sha256": "9f511e7e6e32f7b68bfc27d06f101abf18f8a56e184406f81d38595f9165e62f",
+      "bytes": 1180,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "9f511e7e6e32f7b68bfc27d06f101abf18f8a56e184406f81d38595f9165e62f",
+      "upstream_path": "include/android-base/parsenetaddress.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/stringprintf.h",
+      "sha256": "127525d36c8546925f09a3c2299a744080400b7ee73b64a1e9f8a6b9d27f2917",
+      "bytes": 1434,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "127525d36c8546925f09a3c2299a744080400b7ee73b64a1e9f8a6b9d27f2917",
+      "upstream_path": "include/android-base/stringprintf.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/strings.h",
+      "sha256": "ec5b19105c1e536552a54c30e363662103a0f424ee1bbc72e01d356b9267f043",
+      "bytes": 8232,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "ec5b19105c1e536552a54c30e363662103a0f424ee1bbc72e01d356b9267f043",
+      "upstream_path": "include/android-base/strings.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/thread_annotations.h",
+      "sha256": "1f7e5a90d436f6eecb9e5702b498f9ad3bb3154694690a25ccdcdc6c1d3a0554",
+      "bytes": 4566,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "1f7e5a90d436f6eecb9e5702b498f9ad3bb3154694690a25ccdcdc6c1d3a0554",
+      "upstream_path": "include/android-base/thread_annotations.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/threads.h",
+      "sha256": "1e44eb939f0884b90e3abaa814905aab4de580761e6c5fb218cb0321e2663e26",
+      "bytes": 921,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "1e44eb939f0884b90e3abaa814905aab4de580761e6c5fb218cb0321e2663e26",
+      "upstream_path": "include/android-base/threads.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/unique_fd.h",
+      "sha256": "670ee4419c5f8768121fc8dbcffa88b861e05a5a6e5adfb96dec0746e8c5db84",
+      "bytes": 10662,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "670ee4419c5f8768121fc8dbcffa88b861e05a5a6e5adfb96dec0746e8c5db84",
+      "upstream_path": "include/android-base/unique_fd.h"
+    },
+    {
+      "path": "upstream/base/include/android-base/utf8.h",
+      "sha256": "e1a30360ae48a55e130d7bc90cea217c91d49167524a9805623021c104135632",
+      "bytes": 3841,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "e1a30360ae48a55e130d7bc90cea217c91d49167524a9805623021c104135632",
+      "upstream_path": "include/android-base/utf8.h"
+    },
+    {
+      "path": "upstream/base/logging_splitters.h",
+      "sha256": "0c8d411c9047614ab0078c8bbc90eaca625b46f8ddcee2252481c72cfe63e2c5",
+      "bytes": 7321,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "0c8d411c9047614ab0078c8bbc90eaca625b46f8ddcee2252481c72cfe63e2c5",
+      "upstream_path": "logging_splitters.h"
+    },
+    {
+      "path": "upstream/base/parsenetaddress.cpp",
+      "sha256": "613f753ee28c1b2c1f3fed86e263908cc1304593d13bd10da5eacef87e006a85",
+      "bytes": 2427,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "613f753ee28c1b2c1f3fed86e263908cc1304593d13bd10da5eacef87e006a85",
+      "upstream_path": "parsenetaddress.cpp"
+    },
+    {
+      "path": "upstream/base/stringprintf.cpp",
+      "sha256": "0ac350c5e3223eb714aa6a2a165541710bfd08f018c15e01fe5bbccb72d198ea",
+      "bytes": 2262,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "0ac350c5e3223eb714aa6a2a165541710bfd08f018c15e01fe5bbccb72d198ea",
+      "upstream_path": "stringprintf.cpp"
+    },
+    {
+      "path": "upstream/base/strings.cpp",
+      "sha256": "12e70fe4ff6eae9825a05514902fae31ca9ec529831594a89dbc84e90b375940",
+      "bytes": 4865,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "12e70fe4ff6eae9825a05514902fae31ca9ec529831594a89dbc84e90b375940",
+      "upstream_path": "strings.cpp"
+    },
+    {
+      "path": "upstream/base/threads.cpp",
+      "sha256": "9b3aa047f143265aa185cfb70937dc69c472f532f24405baebcbdd265eecdcf5",
+      "bytes": 1401,
+      "repository": "platform/system/libbase",
+      "commit": "6d19b5c690fa4220c10e42c2326150bbd4d4b7bb",
+      "upstream_sha256": "9b3aa047f143265aa185cfb70937dc69c472f532f24405baebcbdd265eecdcf5",
+      "upstream_path": "threads.cpp"
+    },
+    {
+      "path": "upstream/cutils/libcutils/include/cutils/sockets.h",
+      "sha256": "855276e46e22ef6cad64682b2c067b8ebea9517b1fbc57a676758bd3ed9a327a",
+      "bytes": 4405,
+      "repository": "platform/system/core",
+      "commit": "a3b721a32242006b59cb12bd62c9133632af3a2d",
+      "upstream_sha256": "855276e46e22ef6cad64682b2c067b8ebea9517b1fbc57a676758bd3ed9a327a",
+      "upstream_path": "libcutils/include/cutils/sockets.h"
+    },
+    {
+      "path": "upstream/log/liblog/include/android/log.h",
+      "sha256": "f3a663a483c259d0f7ed6d1d532134d10bedb2de22f3ff12bf4584da5735a86b",
+      "bytes": 15143,
+      "repository": "platform/system/logging",
+      "commit": "bcac7c30d88a3773a7c0bc9f5617a23a886331fd",
+      "upstream_sha256": "f3a663a483c259d0f7ed6d1d532134d10bedb2de22f3ff12bf4584da5735a86b",
+      "upstream_path": "liblog/include/android/log.h"
+    },
+    {
+      "path": "host_api.cpp",
+      "sha256": "6ce2aa70d85b15c040a2ee36ac888ed489da794581b9e10322dfe1bd8072f6f8",
+      "bytes": 21898,
+      "origin": "Voboost scoped host API/overlay"
+    },
+    {
+      "path": "overlay/adb.cpp",
+      "sha256": "4fd4fd06b50593323d1becbbb970c618495eb6ebd59d0cf3bd209280c0213348",
+      "bytes": 16086,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "1274bc59800964c3ff83c29a31133df121a809b62b8122caa91856396f3eeeb9",
+      "upstream_path": "adb.cpp",
+      "modified": true
+    },
+    {
+      "path": "overlay/adb_auth.h",
+      "sha256": "48b1efe858dc0059266cdef37cefddc297550035a53f236ad9881b9a1c797516",
+      "bytes": 1929,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "e7d018ef795db31ca144ccd7d0c53429db36a6a646fc192144fd770b3ca60232",
+      "upstream_path": "adb_auth.h",
+      "modified": true
+    },
+    {
+      "path": "overlay/base_logging.cpp",
+      "sha256": "5dbf90442ef243bbba4073f6d109e12862fea241a72c261846af22b14fd1ad64",
+      "bytes": 17169,
+      "origin": "Voboost scoped host API/overlay"
+    },
+    {
+      "path": "overlay/client/transport_usb.cpp",
+      "sha256": "9302add86471918e0e66d3043acc5d78426a635088c22af547410459cf9f5e70",
+      "bytes": 5397,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "a0c30264f4c34fad8a83966304b38286f66cea02407e687d5cbbc164564ecfec",
+      "upstream_path": "client/transport_usb.cpp",
+      "modified": true
+    },
+    {
+      "path": "overlay/client/usb_osx.cpp",
+      "sha256": "dc3ded54630fe94ce2d7da191884800f8e1a1bdd44ca50241c49593d25c5a52f",
+      "bytes": 24193,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "a1f8546de091626e35062c0a47e5bff65a4b056cc9564e7d60d7d684d7562b00",
+      "upstream_path": "client/usb_osx.cpp",
+      "modified": true
+    },
+    {
+      "path": "overlay/fdevent/fdevent.cpp",
+      "sha256": "22d4e090a7994f0062cfdfc69b51fa59c0aa5f3e12afed2c6dbcf9afd7897808",
+      "bytes": 7697,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "a98640b2c3b662158a5703835eb528db28bdb5c2e9a4093c97e46763325ce5ed",
+      "upstream_path": "fdevent/fdevent.cpp",
+      "modified": true
+    },
+    {
+      "path": "overlay/sockets.cpp",
+      "sha256": "ec955dc64fe7e7a2898ca3b73404adeaeb6278acfd673dcf8bc582e3c8d45cd1",
+      "bytes": 19444,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "153a8363488adba1a36f929e48c31b4e7fa0c90ab89ab42fa2ee693ff31d3911",
+      "upstream_path": "sockets.cpp",
+      "modified": true
+    },
+    {
+      "path": "overlay/transport.cpp",
+      "sha256": "66ec2f23655af987f4b930d96d302efba2de3759fcd4ffd0e86fdbb0b63d222d",
+      "bytes": 33355,
+      "repository": "https://android.googlesource.com/platform/packages/modules/adb",
+      "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
+      "upstream_sha256": "cb78f8275ee859875cfb0ac73bdd398114ec45631d532adafd5152730fb785ab",
+      "upstream_path": "transport.cpp",
+      "modified": true
+    },
+    {
+      "path": "voboost_adb_api.h",
+      "sha256": "7d467f087836ecc7664cfe021ba1e550a1f4eacba616832450d7148e05ae6ce6",
+      "bytes": 5142,
+      "origin": "Voboost scoped host API/overlay"
+    },
+    {
+      "path": "auth_security.cpp",
+      "sha256": "f08d855570c35f32a98f5f41ff71aeb6ac685c9bf5152d84560f22662f6a8d59",
+      "bytes": 9925,
+      "origin": "Voboost Security.framework auth adapter"
+    },
+    {
+      "path": "auth_keys.cpp",
+      "sha256": "889c07dbfcfd68fc5b5c0a11ef78d9c1ef528504a6ce9d4e1a936c6c63d17462",
+      "bytes": 7454,
+      "origin": "Voboost Security.framework auth adapter"
+    },
+    {
+      "path": "auth_keys.h",
+      "sha256": "fb22e62beca5139337b5328b9d43f82286c479cb22b43be21e9252133e05cc91",
+      "bytes": 409,
+      "origin": "Voboost Security.framework auth adapter"
+    },
+    {
+      "path": "compat/openssl/rsa.h",
+      "sha256": "7454f4163b49b1a42dc54b8b7e48359462b8a4743d19b6c625df033e7d1c67f9",
+      "bytes": 118,
+      "origin": "Voboost Security.framework auth adapter"
+    },
+    {
+      "path": "loopback.h",
+      "origin": "Voboost restricted numeric-loopback ADB adapter",
+      "bytes": 540,
+      "sha256": "2f8521476e2d56aaa3917476a34ff881192a836e1d17227789ec58e4e1b92ca5"
+    },
+    {
+      "path": "loopback.cpp",
+      "origin": "Voboost restricted numeric-loopback ADB adapter",
+      "bytes": 5481,
+      "sha256": "82fb56a724d6ca2542b68375fcc8bb11aecaa61a0cfc102120ed1325daff3b1e"
+    }
+  ]
+}

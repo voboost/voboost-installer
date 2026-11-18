@@ -1,1 +1,1 @@
-export { default } from 'voboost-codestyle/config-prettier.mjs';
+export { default } from './vendored-prettier.mjs';

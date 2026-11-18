@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "scope": "A9 read-only tool results; not rebuilt observer acceptance",
+  "locale": "C",
+  "tool": "/system/bin/stat",
+  "nofollow": true,
+  "cases": [
+    {
+      "name": "missing",
+      "path": "/data/voboost",
+      "prefix": "missing-root",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "stat: '/data/voboost': No such file or directory\n"
+    },
+    {
+      "name": "present",
+      "path": "/data/local",
+      "prefix": "present-directory",
+      "status": 0,
+      "signal": null,
+      "stdout": "64512:65537:4096:0:0:751:4:1970-01-01 03:00:07.860000003:1970-01-01 03:00:01.540000000\n",
+      "stderr": ""
+    },
+    {
+      "name": "denied",
+      "path": "/data/app-private/voboost-observation-never-created",
+      "prefix": "denied-child",
+      "status": 1,
+      "signal": null,
+      "stdout": "",
+      "stderr": "stat: '/data/app-private/voboost-observation-never-created': Permission denied\n"
+    }
+  ]
+}

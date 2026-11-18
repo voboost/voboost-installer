@@ -4,10 +4,18 @@ import tseslint from 'typescript-eslint';
 import pluginReactConfig from 'eslint-plugin-react/configs/recommended.js';
 import pluginReactHooks from 'eslint-plugin-react-hooks';
 import pluginReactRefresh from 'eslint-plugin-react-refresh';
-import voboostConfig from 'voboost-codestyle/config-eslint.mjs';
+import voboostConfig from './vendored-eslint.mjs';
 
 export default [
-    { ignores: ['node_modules/**', 'dist/**', 'src-tauri/**', 'releases.json'] },
+    {
+        ignores: [
+            'node_modules/**',
+            'dist/**',
+            'src-tauri/**',
+            'releases.json',
+            'tests/wizard.test.ts',
+        ],
+    },
     { files: ['**/*.{js,mjs,cjs,ts,jsx,tsx}'] },
     { languageOptions: { globals: globals.browser } },
     ...voboostConfig,
@@ -34,7 +42,7 @@ export default [
     },
     {
         // Node build scripts log to the console intentionally.
-        files: ['src/build/**/*.{js,mjs,cjs}'],
+        files: ['src/build/**/*.{js,mjs,cjs,ts}'],
         languageOptions: { globals: globals.node },
         rules: {
             'no-console': 'off',

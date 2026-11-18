@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { AppState } from './types';
+let guiLogSequence = 0;
 
 const initialState = {
     // Language
@@ -9,28 +10,21 @@ const initialState = {
     currentStep: 'welcome' as const,
     canGoNext: false,
 
-    // EULA
-    eulaAccepted: false,
-
-    // Download
-    releasesManifest: null,
-    releases: [],
-    // Release track filter (design §3.7). Default `production`.
-    selectedTrack: 'production' as const,
-    selectedVersion: null,
-    downloadStatus: 'idle' as const,
-    downloadProgress: 0,
-    downloadedBytes: 0,
-    totalBytes: 0,
-    apkPath: null,
-
     connectionStatus: 'searching' as const,
     connectedDevice: null,
 
     // Installation / Uninstallation
+    reinstallSerial: null,
     isUninstalling: false,
+    isRestoreing: false,
 
     // Installation
+    operationEpoch: 0,
+    operationSerial: null,
+    operationOrigin: null,
+    operationInspection: null,
+    milestone: null,
+    milestoneHistory: [],
     installStatus: 'idle' as const,
     installSteps: [],
     currentInstallStep: 0,
@@ -51,47 +45,81 @@ export const useAppStore = create<AppState>((set) => ({
     setCurrentStep: (currentStep) => set({ currentStep }),
     setCanGoNext: (canGoNext) => set({ canGoNext }),
 
-    // EULA
-    setEulaAccepted: (eulaAccepted) => set({ eulaAccepted, canGoNext: eulaAccepted }),
-
-    // Download
-    setReleasesManifest: (releasesManifest) => set({ releasesManifest }),
-    setReleases: (releases) => set({ releases }),
-    setSelectedTrack: (selectedTrack) => set({ selectedTrack }),
-    setSelectedVersion: (selectedVersion) => set({ selectedVersion }),
-    setDownloadStatus: (downloadStatus) => set({ downloadStatus }),
-    setDownloadProgress: (downloadProgress) => set({ downloadProgress }),
-    setDownloadedBytes: (downloadedBytes) => set({ downloadedBytes }),
-    setTotalBytes: (totalBytes) => set({ totalBytes }),
-    setApkPath: (apkPath) => set({ apkPath }),
-
     // Connection
     setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
-    setConnectedDevice: (connectedDevice) => set({
-        connectedDevice,
-        connectionStatus: connectedDevice ? 'connected' : 'searching',
-    }),
+    setConnectedDevice: (connectedDevice) =>
+        set((state) => {
+            // An owned operation includes its expected reboot disconnects.
+            // A different observed device permanently revokes that ownership.
+            const keepsOperation =
+                state.operationSerial !== null &&
+                (!connectedDevice || connectedDevice.serial === state.operationSerial);
+            const revokesOperation = state.operationSerial !== null && !keepsOperation;
+            return {
+                connectedDevice,
+                reinstallSerial:
+                    !connectedDevice || connectedDevice.serial === state.reinstallSerial
+                        ? state.reinstallSerial
+                        : null,
+                connectionStatus: connectedDevice ? 'connected' : 'searching',
+                operationSerial: keepsOperation ? state.operationSerial : null,
+                operationOrigin: keepsOperation ? state.operationOrigin : null,
+                operationInspection: keepsOperation ? state.operationInspection : null,
+                operationEpoch:
+                    keepsOperation || state.connectedDevice?.serial === connectedDevice?.serial
+                        ? state.operationEpoch
+                        : state.operationEpoch + 1,
+                ...(revokesOperation
+                    ? {
+                          installStatus: 'idle' as const,
+                          installSteps: state.installSteps.map((step) => ({
+                              ...step,
+                              status: 'pending' as const,
+                              errorMessage: undefined,
+                          })),
+                          currentInstallStep: 0,
+                          milestone: null,
+                          milestoneHistory: [],
+                          error: null,
+                      }
+                    : {}),
+            };
+        }),
 
     // Installation / Uninstallation
-    setIsUninstalling: (isUninstalling) => set({ isUninstalling }),
+    setIsUninstalling: (isUninstalling) =>
+        set((state) => ({
+            isUninstalling,
+            isRestoreing: isUninstalling ? false : state.isRestoreing,
+        })),
+    setIsRestoreing: (isRestoreing) =>
+        set((state) => ({
+            isRestoreing,
+            isUninstalling: isRestoreing ? false : state.isUninstalling,
+        })),
 
     // Installation
     setInstallStatus: (installStatus) => set({ installStatus }),
     setInstallSteps: (installSteps) => set({ installSteps }),
     setCurrentInstallStep: (currentInstallStep) => set({ currentInstallStep }),
-    addLogEntry: (entry) => set((state) => ({
-        installLog: [
-            ...state.installLog,
-            {
+    addLogEntry: (entry) =>
+        set((state) => {
+            const level =
+                entry.level === 'success' ? 'info' : entry.level === 'warn' ? 'error' : entry.level;
+            const record = {
                 ...entry,
-                timestamp: (() => {
-                    const d = new Date();
-                    const pad = (n: number) => n.toString().padStart(2, '0');
-                    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-                })(),
-            },
-        ],
-    })),
+                schemaVersion: 1 as const,
+                sequence: entry.sequence ?? ++guiLogSequence,
+                timestamp: entry.timestamp ?? new Date().toISOString(),
+                source: entry.source ?? { kind: 'installer', id: 'gui' },
+                component: entry.component ?? 'installer',
+                level,
+                fields: entry.fields ?? (entry.level === 'success' ? { outcome: 'success' } : {}),
+            };
+            const logs = [...state.installLog, record];
+            let excess = logs.filter((item) => item.level === level).length - 2000;
+            return { installLog: logs.filter((item) => item.level !== level || excess-- <= 0) };
+        }),
     clearLog: () => set({ installLog: [] }),
     setShowGlobalLog: (showGlobalLog) => set({ showGlobalLog }),
 
@@ -99,5 +127,9 @@ export const useAppStore = create<AppState>((set) => ({
     setError: (error) => set({ error }),
 
     // Reset
-    reset: () => set(initialState),
+    reset: () =>
+        set((state) => ({
+            ...initialState,
+            operationEpoch: state.operationEpoch + 1,
+        })),
 }));

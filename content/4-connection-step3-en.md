@@ -1,8 +1,7 @@
-![System Screen](/connection-step3-system.png)
-<br>
+![System screen](/connection-step3-system.png)
+
 # Open the engineering menu
 
-Top panel -> Settings icon -> select `System` at the bottom left.
+Open the top panel, press the gear icon, and select `System` at the bottom left.
 
-Tap on `Hardware version`,
-enter password `22134`
+Press `Hardware version` several times, then enter the password `22134`.

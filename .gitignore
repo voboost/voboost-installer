@@ -1,38 +1,23 @@
-# Dependencies
 node_modules/
-
-# Build output
+build/
+!src/build/
 dist/
-
-# Rust build
 src-tauri/target/
-
-# Environment
+src-tauri/dist/
+src-tauri/resources-staged/
+*.tsbuildinfo
 .env.local
 .env.*.local
-
-# IDE
 .idea/
 .vscode/
-.claude/
 *.swp
 *.swo
-*~
-
-# OS
 .DS_Store
 Thumbs.db
-
-# Test coverage
 coverage/
-.testplane/
+src-tauri/gen/
 
-# Development/Planning
-plans/
-.roorules
-
-# OTA signing private key (the public key config/release-public.pem IS committed)
-config/release-private.pem
-
-# Session handoff (local only, never commit)
-PROGRESS.md
+/.local/
+/build-check/
+/test-window-*/
+/src-tauri/mac-license-test-*/

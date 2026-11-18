@@ -1,21 +1,32 @@
-.install-screen__steps {
-    padding: 8px 0;
-}
-
 .install-screen__footer {
     display: flex;
     justify-content: space-between;
-    align-items: center;
     width: 100%;
 }
 
-.install-screen__footer-left {
+.install-screen__steps {
     display: flex;
-    gap: 12px;
-    align-items: center;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--colorNeutralBackground2);
+    padding: 16px;
+    border: 1px solid var(--colorNeutralStroke1);
+    border-radius: 8px;
+    min-height: 64px;
 }
 
-.install-screen__footer-right {
+.install-screen__stages {
     display: flex;
-    gap: 12px;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding-left: 24px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--colorNeutralForeground2);
+}
+
+.install-screen__stages [aria-current='step'] {
+    color: var(--colorNeutralForeground1);
+    font-weight: 600;
 }

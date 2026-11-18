@@ -1,0 +1,4 @@
+fn validate_root_zone
+/data/voboost/state
+state directory
+fn load_inventory_with_transaction_id

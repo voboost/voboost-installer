@@ -1,0 +1,1 @@
+package android.view.accessibility; public class AccessibilityInteractionClient {public static int clears; public static boolean fail; public static AccessibilityInteractionClient getInstance(){return new AccessibilityInteractionClient();} public void clearCache(){if(fail)throw new IllegalStateException();clears++;}}

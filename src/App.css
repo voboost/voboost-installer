@@ -17,7 +17,7 @@
 }
 
 /* Fix tooltip font size to match main text (16px) */
-[role="tooltip"] {
+[role='tooltip'] {
     font-size: 16px !important;
     line-height: 1.5 !important;
 }

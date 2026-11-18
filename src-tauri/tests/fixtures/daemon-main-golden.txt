@@ -1,0 +1,3 @@
+--request-desktop-uninstall
+libc::geteuid() } != 0
+/data/voboost/voboost-daemon

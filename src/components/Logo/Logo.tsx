@@ -6,12 +6,12 @@ export function Logo({ className, style }: { className?: string; style?: React.C
 
     return (
         <img
-            src={isDarkMode ? "/logo-dark.svg" : "/logo.svg"}
+            src={isDarkMode ? '/logo-dark.svg' : '/logo.svg'}
             alt="Voboost Logo"
             className={className}
             style={{
                 objectFit: 'contain',
-                ...style
+                ...style,
             }}
         />
     );

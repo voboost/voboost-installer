@@ -1,0 +1,133 @@
+.management-screen {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+}
+
+.management-screen__header {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    min-height: 96px;
+    padding: 0 24px;
+    border-bottom: 1px solid var(--colorNeutralStroke1);
+}
+
+.management-screen__header h1 {
+    margin: 0;
+}
+
+.management-screen__logo {
+    height: 48px;
+}
+
+.management-screen__content,
+.management-screen__actions {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.management-screen__content {
+    padding-top: 20px;
+}
+
+.management-screen__facts,
+.management-screen__action-card {
+    padding: 16px;
+    border: 1px solid var(--colorNeutralStroke1);
+    border-radius: 8px;
+    background: var(--colorNeutralBackground2);
+}
+
+.management-screen__facts dl {
+    display: grid;
+    grid-template-columns: minmax(190px, 1fr) 2fr;
+    gap: 10px 20px;
+    margin: 0;
+}
+
+.management-screen__facts dt {
+    color: var(--colorNeutralForeground2);
+}
+
+.management-screen__facts dd {
+    margin: 0;
+    font-weight: 600;
+}
+
+.management-screen__action-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px 24px;
+}
+
+.management-screen__action-card > div:first-child {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.management-screen__mode-controls {
+    flex-shrink: 0;
+}
+
+.management-screen__mode-controls,
+.management-screen__footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.management-screen__footer {
+    width: 100%;
+}
+
+.management-screen__footer > :last-child {
+    margin-left: auto;
+}
+
+@media (min-width: 1000px) {
+    .management-screen__facts dl {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+}
+
+.management-screen__fact {
+    display: grid;
+    grid-template-columns: minmax(130px, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    overflow-wrap: anywhere;
+}
+
+@media (max-height: 760px) {
+    .management-screen__header {
+        min-height: 72px;
+    }
+    .management-screen__content {
+        padding-top: 12px;
+        gap: 12px;
+    }
+    .management-screen__actions {
+        gap: 10px;
+    }
+    .management-screen__facts,
+    .management-screen__action-card {
+        padding: 12px;
+    }
+    .management-screen__facts dl {
+        gap: 6px 16px;
+    }
+}
+
+.management-screen__technical {
+    margin-top: 8px;
+}
+.management-screen__technical summary {
+    cursor: pointer;
+    color: var(--colorNeutralForeground2);
+}
+.management-screen__technical[open] summary {
+    margin-bottom: 8px;
+}
