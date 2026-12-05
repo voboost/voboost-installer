@@ -27,7 +27,9 @@ class LoopbackConnection final : public BlockingConnection {
     ~LoopbackConnection() override { Close(); }
 
     bool Read(apacket* packet) override {
-        auto deadline = Clock::time_point::max();
+        // A listener may accept while adbd is still restarting. An unresponsive
+        // peer must release the transport so the connector can try again.
+        auto deadline = received_packet_ ? Clock::time_point::max() : Clock::now() + 5s;
         if (!Transfer(&packet->msg, sizeof(packet->msg), false, deadline)) return false;
         if (packet->msg.magic != (packet->msg.command ^ 0xffffffffu) ||
             packet->msg.data_length > MAX_PAYLOAD || packet->msg.data_length > max_payload_) {
@@ -38,6 +40,7 @@ class LoopbackConnection final : public BlockingConnection {
         const auto version = packet->msg.command == A_CNXN ? packet->msg.arg0 : version_;
         if (version < A_VERSION_SKIP_CHECKSUM &&
             packet->msg.data_check != calculate_apacket_checksum(packet)) return false;
+        received_packet_ = true;
         if (packet->msg.command == A_CNXN) {
             version_ = std::min(packet->msg.arg0, static_cast<uint32_t>(A_VERSION));
             max_payload_ = std::min(static_cast<size_t>(packet->msg.arg1), MAX_PAYLOAD);
@@ -84,6 +87,7 @@ class LoopbackConnection final : public BlockingConnection {
 
     unique_fd fd_;
     std::atomic<bool> closed_{false};
+    bool received_packet_ = false;
     uint32_t version_ = A_VERSION_MIN;
     size_t max_payload_ = MAX_PAYLOAD;
 };

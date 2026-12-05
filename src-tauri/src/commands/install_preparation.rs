@@ -79,6 +79,7 @@ enum Step {
     RelaxFirstPhase,
     VerifyWriteAccess,
     EnforceSelinux,
+    VerifyEnforcing,
 }
 
 impl Step {
@@ -90,6 +91,7 @@ impl Step {
             AdbOperation::RelaxFirstPhase => Some(Self::RelaxFirstPhase),
             AdbOperation::VerifyWriteAccess => Some(Self::VerifyWriteAccess),
             AdbOperation::EnforceSelinux => Some(Self::EnforceSelinux),
+            AdbOperation::VerifyEnforcing => Some(Self::VerifyEnforcing),
             _ => None,
         }
     }

@@ -86,7 +86,14 @@ async fn native_request_with(
             .checked_sub(started.elapsed())
             .filter(|remaining| !remaining.is_zero())
             .ok_or("native ADB operation timed out during initialization")?;
-        execute(deadline, cancel)
+        let result = execute(deadline, cancel);
+        if result.as_ref().is_err_and(|error| error == crate::adb::UNCONFIRMED_TERMINATION) {
+            logger::log(
+                "ERROR",
+                &format!("Native ADB operation {operation}: {}", crate::adb::UNCONFIRMED_TERMINATION),
+            );
+        }
+        result
     });
     let result = tokio::time::timeout(deadline, worker)
         .await
@@ -101,14 +108,22 @@ async fn native_request_with(
     })
 }
 
-#[cfg(all(target_os = "macos", voboost_native_adb))]
-fn native_text(result: BinaryCommandResult) -> CommandResult {
-    CommandResult {
+#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+fn native_text(
+    result: BinaryCommandResult,
+    operation: &AdbOperation,
+) -> Result<CommandResult, String> {
+    let stdout = if matches!(operation, AdbOperation::InspectOperation) {
+        String::from_utf8(result.stdout).map_err(|_| "Operation output is not valid UTF-8")?
+    } else {
+        String::from_utf8_lossy(&result.stdout).into_owned()
+    };
+    Ok(CommandResult {
         success: result.success,
         exit_code: result.exit_code,
-        stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
+        stdout,
         stderr: result.stderr,
-    }
+    })
 }
 
 #[cfg(all(target_os = "macos", voboost_native_adb))]
@@ -168,7 +183,7 @@ async fn execute_native_operation(
     let result = if matches!(operation, AdbOperation::Observe) {
         native_observation_text(output)?
     } else {
-        native_text(output)
+        native_text(output, &operation)?
     };
     if result.success && matches!(operation, AdbOperation::ObserveDeviceWorkflow) {
         crate::commands::device_workflow::parse_device_report(result.stdout.as_bytes())?;
@@ -1357,7 +1372,7 @@ pub(crate) async fn execute_stream_operation(
             Some(Box::new(input)),
         )
         .await
-        .map(native_text);
+        .and_then(|output| native_text(output, &operation));
     }
     let operation_id = operation.id();
     let args = binary_operation_args(&operation, &device_serial);
@@ -1603,7 +1618,7 @@ async fn run_bounded_process(
     let stdout_limit = OUTPUT_LIMIT_BYTES;
     let strict_stdout_utf8 = matches!(
         operation_id,
-        "device-install" | "device-restore" | "device-uninstall"
+        "device-install" | "device-restore" | "device-uninstall" | "inspect-operation"
     );
     let stdout_task = tokio::spawn(read_bounded_with_limit(
         stdout,
@@ -1685,11 +1700,27 @@ async fn run_bounded_binary_process_with_input(
     snapshot_diagnostics: bool,
     input: Option<Vec<u8>>,
 ) -> Result<BinaryCommandResult, String> {
-    #[cfg(not(any(test, feature = "emulator-driver")))]
-    let _ = snapshot_diagnostics;
     if input.as_ref().is_some_and(|bytes| bytes.len() > 128 * 1024) {
         return Err("observation stdin exceeds bound".into());
     }
+    run_binary_process(
+        executable, args, deadline, operation_id, stdout_limit, snapshot_diagnostics, input,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_binary_process(
+    executable: platform::AdbExecutable,
+    args: Vec<String>,
+    deadline: Duration,
+    operation_id: &'static str,
+    stdout_limit: usize,
+    snapshot_diagnostics: bool,
+    input: Option<Vec<u8>>,
+) -> Result<BinaryCommandResult, String> {
+    #[cfg(not(any(test, feature = "emulator-driver")))]
+    let _ = snapshot_diagnostics;
     let command = executable.command()?;
     #[cfg(unix)]
     let command = {
@@ -1717,13 +1748,12 @@ async fn run_bounded_binary_process_with_input(
     let process_group = child.id();
     #[cfg(not(unix))]
     let process_group = None;
-    let input_task = input.map(|bytes| {
+    let input_task = input.map(|mut bytes| {
         let mut stdin = child.stdin.take().expect("piped observation stdin");
         tokio::spawn(async move {
-            stdin
-                .write_all(&bytes)
-                .await
-                .map_err(|_| "observation stdin write failed".to_string())?;
+            let sent = stdin.write_all(&bytes).await;
+            bytes.fill(0);
+            sent.map_err(|_| "observation stdin write failed".to_string())?;
             stdin
                 .shutdown()
                 .await
@@ -3092,6 +3122,39 @@ mod tests {
 
         assert_eq!(output.as_bytes(), expected);
         assert!(!output.ends_with(TRUNCATION_MARKER));
+    }
+
+    #[test]
+    fn inspect_operation_native_requires_utf8_stdout() {
+        let output = || BinaryCommandResult {
+            success: true,
+            exit_code: Some(0),
+            stdout: b"{\"error\":\"\xff\"}".to_vec(),
+            stderr: String::new(),
+        };
+        assert_eq!(
+            native_text(output(), &AdbOperation::InspectOperation).unwrap_err(),
+            "Operation output is not valid UTF-8"
+        );
+        assert_eq!(
+            native_text(output(), &AdbOperation::ListDevices)
+                .unwrap()
+                .stdout,
+            "{\"error\":\"\u{fffd}\"}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inspect_operation_subprocess_requires_utf8_stdout() {
+        let result = run_bounded_process(
+            platform::AdbExecutable::unverified_for_test("/bin/sh".into()),
+            vec!["-c".into(), r#"printf '\377'"#.into()],
+            Duration::from_secs(5),
+            AdbOperation::InspectOperation.id(),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "Operation output is not valid UTF-8");
     }
 
     #[tokio::test]

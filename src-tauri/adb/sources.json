@@ -517,8 +517,8 @@
     },
     {
       "path": "host_api.cpp",
-      "sha256": "6ce2aa70d85b15c040a2ee36ac888ed489da794581b9e10322dfe1bd8072f6f8",
-      "bytes": 21898,
+      "sha256": "6f8c8a59c024a3654ae47518b86a3e6359985750850dfc35370131a8198e678e",
+      "bytes": 22100,
       "origin": "Voboost scoped host API/overlay"
     },
     {
@@ -559,8 +559,8 @@
     },
     {
       "path": "overlay/client/usb_osx.cpp",
-      "sha256": "dc3ded54630fe94ce2d7da191884800f8e1a1bdd44ca50241c49593d25c5a52f",
-      "bytes": 24193,
+      "sha256": "a3a877056bd44f763077c8ec08a70964ef5faa8e8d41cfdb6f7ad0547af8b804",
+      "bytes": 24337,
       "repository": "https://android.googlesource.com/platform/packages/modules/adb",
       "commit": "1cf2f017d312f73b3dc53bda85ef2610e35a80e9",
       "upstream_sha256": "a1f8546de091626e35062c0a47e5bff65a4b056cc9564e7d60d7d684d7562b00",
@@ -636,8 +636,8 @@
     {
       "path": "loopback.cpp",
       "origin": "Voboost restricted numeric-loopback ADB adapter",
-      "bytes": 5481,
-      "sha256": "82fb56a724d6ca2542b68375fcc8bb11aecaa61a0cfc102120ed1325daff3b1e"
+      "bytes": 5744,
+      "sha256": "14280015438df44b9ae6afdff8fd0811f8f37d77b5f50dd0f1af1e9928391f2b"
     }
   ]
 }

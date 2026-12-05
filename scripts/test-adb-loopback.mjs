@@ -11,6 +11,8 @@ const names = [
     'shell-stream',
     'upload-eof',
     'cancel-isolation',
+    'input-cancel-wakes',
+    'input-eof-wakes',
     'auth-signature',
     'auth-unauthorized',
     'missing-shell-v2',
@@ -28,6 +30,8 @@ const names = [
     'control-services',
     'packet-deadline',
     'transport-close-io',
+    'usb-kick-inflight',
+    'usb-close-unstarted',
     'transport-write-deadline',
     'packet-eintr-deadline',
     'device-event-budget',
@@ -63,7 +67,7 @@ delete environment.CPLUS_INCLUDE_PATH;
 let buildLog = '';
 let caseLog = '';
 const report = {
-    environment: 'macOS host; owned loopback peers; native_usb=0',
+    environment: 'macOS host; owned loopback peers; simulated IOKit; native_usb=0',
     architecture: process.arch,
     node: process.version,
     cases: [],
@@ -151,6 +155,7 @@ try {
     command(compiler, [
         ...flags,
         join(source, 'tests/loopback.cpp'),
+        join(source, 'tests/usb_osx.cpp'),
         archive,
         '-Wl,-dead_strip',
         '-Wl,-U,_vab_host_attach_emulator',
