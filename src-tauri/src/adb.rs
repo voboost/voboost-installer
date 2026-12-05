@@ -608,6 +608,61 @@ pub(crate) fn devices() -> Result<Vec<Device>, String> {
     rx.recv_timeout(Duration::from_secs(10))
         .map_err(|_| "ADB enumeration timed out".to_string())?
 }
+/// Observe ADB and the existing OEM compatibility facts without a root or write request.
+pub(crate) fn probe_device(serial: &str) -> Result<(bool, serde_json::Value), String> {
+    use crate::commands::operations::AdbOperation;
+    use crate::device_core::qnx_absence_profile::{inspect, Status};
+
+    select_target(Some(serial))?;
+    let home = std::env::home_dir().ok_or("cannot resolve host ADB key directory")?;
+    initialize(&home.join(".android"))?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let selected = loop {
+        let snapshot = devices()?;
+        if snapshot.len() > 1 || snapshot.iter().any(|device| device.serial != serial) {
+            return Err("device probe saw a non-retained ADB target".into());
+        }
+        let selected = snapshot.into_iter().next();
+        if selected.as_ref().is_some_and(|device| device.state == "device")
+            || Instant::now() >= deadline
+        {
+            break selected;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut receipt = serde_json::json!({"schemaVersion": 1, "deviceSerial": serial});
+    let Some(device) = selected else {
+        receipt["status"] = "no-device".into();
+        return Ok((false, receipt));
+    };
+    receipt["adbState"] = device.state.as_str().into();
+    if device.state != "device" {
+        receipt["status"] = if device.state == "unauthorized" {
+            "unauthorized".into()
+        } else {
+            "unavailable".into()
+        };
+        return Ok((false, receipt));
+    }
+    let mut args = vec!["-s".into(), serial.into()];
+    args.extend(AdbOperation::InspectDeviceCompatibility.adb_args());
+    let output = execute(args, Duration::from_secs(10), 4096, None, Arc::new(AtomicBool::new(false)))?;
+    if !output.success || output.exit_code != Some(0) || !output.stderr.is_empty() {
+        return Err("OEM property inspection failed".into());
+    }
+    if !matches!(devices()?.as_slice(), [after]
+        if after.serial == serial && after.state == "device" && after.generation == device.generation)
+    {
+        return Err("selected ADB generation changed during OEM inspection".into());
+    }
+    let body = std::str::from_utf8(&output.stdout).map_err(|_| "OEM properties are not UTF-8")?;
+    let inspection = inspect(serial.into(), body)?;
+    let supported = inspection.status == Status::Supported;
+    receipt["status"] = serde_json::to_value(inspection.status).map_err(|error| error.to_string())?;
+    receipt["compatibility"] = serde_json::to_value(inspection).map_err(|error| error.to_string())?;
+    Ok((supported, receipt))
+}
+
 pub(crate) fn execute(
     args: Vec<String>,
     deadline: Duration,

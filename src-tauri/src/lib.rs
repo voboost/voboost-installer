@@ -324,6 +324,23 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
             std::process::exit(if package_verification_requested { 1 } else { 2 });
         }
     };
+    if process_launch.mode == LaunchMode::Headless(HeadlessMode::ProbeDevice) {
+        #[cfg(all(target_os = "macos", voboost_native_adb))]
+        let result = crate::adb::probe_device(process_launch.device_serial.as_deref().unwrap());
+        #[cfg(not(all(target_os = "macos", voboost_native_adb)))]
+        let result: Result<(bool, serde_json::Value), String> =
+            Err("device probe requires the direct macOS ADB backend".into());
+        match result {
+            Ok((supported, receipt)) => {
+                println!("{receipt}");
+                std::process::exit(i32::from(!supported));
+            }
+            Err(error) => {
+                crate::utils::logger::error(&bounded_cli_error(&error));
+                std::process::exit(2);
+            }
+        }
+    }
     if process_launch.mode == LaunchMode::Help {
         crate::utils::logger::enable_console_echo();
         cli_runner::print_help();
@@ -369,6 +386,7 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
                     cli_runner::exit_result("Observe native CAN", true, Ok(()))
                 }
                 HeadlessMode::Status => cli_runner::exit_result("Status", true, Ok(())),
+                HeadlessMode::ProbeDevice => unreachable!("device probe exits before dry-run dispatch"),
                 HeadlessMode::Diagnostics => cli_runner::exit_result("Diagnostics", true, Ok(())),
                 #[cfg(any(test, feature = "emulator-driver"))]
                 HeadlessMode::EmulatorCheck => {
@@ -616,6 +634,7 @@ async fn run_headless(app: tauri::AppHandle, mode: HeadlessMode, request: Proces
         HeadlessMode::Observe => commands::observe::run(app, request.device_serial).await,
         HeadlessMode::Diagnostics => cli_runner::run_diagnostics(app, request.device_serial).await,
         HeadlessMode::Status => cli_runner::run_status(app, request.device_serial).await,
+        HeadlessMode::ProbeDevice => unreachable!("device probe exits before app creation"),
         HeadlessMode::Mode(mode) => cli_runner::run_mode(app, request.device_serial, mode).await,
         HeadlessMode::InjectionAdmission(paused) => {
             cli_runner::run_injection_admission(app, request.device_serial, paused).await
@@ -717,6 +736,7 @@ fn parse_process_launch(
             "--status" => Some(HeadlessMode::Status),
             "--pause-injection" => Some(HeadlessMode::InjectionAdmission(true)),
             "--resume-injection" => Some(HeadlessMode::InjectionAdmission(false)),
+            "--probe-device" => Some(HeadlessMode::ProbeDevice),
             "--observe" => Some(HeadlessMode::Observe),
             "--observe-native-can" => {
                 index += 1;
@@ -893,6 +913,11 @@ fn parse_process_launch(
     if force && emulator_install_acceptance {
         return Err("--force cannot be combined with emulator install acceptance".into());
     }
+    if mode == Some(HeadlessMode::ProbeDevice)
+        && (device_serial.is_none() || dry_run || platform_override.is_some())
+    {
+        return Err("--probe-device requires an exact --device and no other options".into());
+    }
     if device_serial.is_some() && mode.is_none() && dry_run {
         return Err("GUI --device cannot be combined with --dry-run".into());
     }
@@ -1061,6 +1086,7 @@ enum LaunchMode {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HeadlessMode {
+    ProbeDevice,
     VerifyPackage,
     Install,
     Update,
