@@ -11,8 +11,8 @@ use crate::commands::operations::DeviceSerial;
 use crate::commands::product::PackagedProduct;
 use crate::commands::{adb, device_lock};
 use crate::device_core::{
-    select_device_attempt, DeviceSerial as CoreDeviceSerial, WaitBudget, DEVICE_WAIT_ATTEMPTS,
-    DEVICE_WAIT_BUDGET,
+    select_device_attempt, DeviceSerial as CoreDeviceSerial, InjectionAdmission, WaitBudget,
+    DEVICE_WAIT_ATTEMPTS, DEVICE_WAIT_BUDGET,
 };
 
 async fn within_budget<T>(
@@ -734,6 +734,37 @@ pub async fn run_mode(
     }
 }
 
+/// Hold or release the admission of new injection workers for the running
+/// boot. The device owner confirms the resulting admission.
+pub async fn run_injection_admission(app: AppHandle, requested: Option<String>, paused: bool) -> ! {
+    let result: Result<String, String> = async {
+        let serial = selected_device(&app, requested).await?;
+        let _lock = acquire_device_lock(&app, &serial)?;
+        crate::commands::management::set_injection_admission_selected(&app, &serial, paused).await
+    }
+    .await;
+    match result {
+        Ok(installed) => {
+            logger::log(
+                "INFO",
+                &format!(
+                    "Injection admission {} confirmed by installed {}",
+                    InjectionAdmission::from(paused).as_str(),
+                    installed
+                ),
+            );
+            std::process::exit(0)
+        }
+        Err(error) => {
+            logger::error(&format!(
+                "Injection {} failed: {error}",
+                if paused { "pause" } else { "resume" }
+            ));
+            std::process::exit(1)
+        }
+    }
+}
+
 pub(crate) fn run_install_dry_run() -> ! {
     let result = PackagedProduct::open_current().map(|_| ());
     exit_result("Install", true, result)
@@ -812,7 +843,7 @@ pub(crate) fn exit_result(label: &str, dry_run: bool, result: Result<(), String>
 }
 
 pub fn print_help() {
-    println!("Voboost Installer\n\nUsage: voboost-installer [-i|--install|--update|-r|--restore|-u|--uninstall|--status|--mode <mode>|--logs <directory>|--verify-package] [OPTIONS]\n\n  -i, --install          Install or resume; clean install removes existing Voboost settings\n  --update               Apply the signed package to an installed product and keep its settings\n  -r, --restore          Run the installed device restore workflow\n  -u, --uninstall        Run the installed verifiable uninstall workflow\n  --observe              Read existing product files without preparation\n  --observe-native-can CURSOR Read one bounded actual native CAN RX page\n  --status               Inspect the active operation or installed product\n  --diagnostics          Read bounded fixed device diagnostics\n  --mode <mode>          Set interface, hidden, or none\n  --logs <directory>     Save one bounded diagnostic archive\n  --licenses DIRECTORY   Windows only: export bundled license texts to a new directory\n  --verify-package       Verify the complete embedded signed product closure\n  --device <id>          Select one exact ADB device for GUI or CLI\n  --force                Reapply the signed package and preserve user settings (with --install)\n  --dry-run              Resolve no ADB binary and perform no device operation\n  --platform <variant>   Override GUI instructions with one exact variant:\n                         win-old, win-new, mac-old, mac-new, linux-old, linux-new\n  -h, --help             Show this help");
+    println!("Voboost Installer\n\nUsage: voboost-installer [-i|--install|--update|-r|--restore|-u|--uninstall|--status|--mode <mode>|--pause-injection|--resume-injection|--logs <directory>|--verify-package] [OPTIONS]\n\n  -i, --install          Install or resume; clean install removes existing Voboost settings\n  --update               Apply the signed package to an installed product and keep its settings\n  -r, --restore          Run the installed device restore workflow\n  -u, --uninstall        Run the installed verifiable uninstall workflow\n  --observe              Read existing product files without preparation\n  --observe-native-can CURSOR Read one bounded actual native CAN RX page\n  --status               Inspect the active operation or installed product\n  --diagnostics          Read bounded fixed device diagnostics\n  --mode <mode>          Set interface, hidden, or none\n  --pause-injection      Hold new injection work for the running boot\n  --resume-injection     Release the hold on new injection work\n  --logs <directory>     Save one bounded diagnostic archive\n  --licenses DIRECTORY   Windows only: export bundled license texts to a new directory\n  --verify-package       Verify the complete embedded signed product closure\n  --device <id>          Select one exact ADB device for GUI or CLI\n  --force                Reapply the signed package and preserve user settings (with --install)\n  --dry-run              Resolve no ADB binary and perform no device operation\n  --platform <variant>   Override GUI instructions with one exact variant:\n                         win-old, win-new, mac-old, mac-new, linux-old, linux-new\n  -h, --help             Show this help");
 }
 
 #[cfg(test)]

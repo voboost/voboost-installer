@@ -58,6 +58,24 @@ struct StartupModeReceipt {
     installed_version: String,
 }
 
+/// The device names the resulting admission of new injection workers.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Admission {
+    Open,
+    Paused,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InjectionAdmissionReceipt {
+    schema_version: u8,
+    operation: String,
+    requested: Admission,
+    confirmed: Admission,
+    installed_version: String,
+}
+
 #[derive(Clone, Debug, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CurrentOperation {
@@ -220,6 +238,40 @@ fn parse_startup_mode_receipt(
     canonical.push(b'\n');
     if canonical != bytes {
         return Err("startup-mode receipt is not canonical".to_string());
+    }
+    Ok(receipt)
+}
+
+fn parse_injection_admission_receipt(
+    bytes: &[u8],
+    paused: bool,
+) -> Result<InjectionAdmissionReceipt, String> {
+    let expected = if paused {
+        Admission::Paused
+    } else {
+        Admission::Open
+    };
+    if bytes.is_empty() || bytes.len() > 4096 || bytes.last() != Some(&b'\n') {
+        return Err("injection-admission receipt byte envelope is invalid".to_string());
+    }
+    let receipt: InjectionAdmissionReceipt = serde_json::from_slice(bytes)
+        .map_err(|_| "injection-admission receipt is not strict schema-1 JSON".to_string())?;
+    let version_valid = semver::Version::parse(&receipt.installed_version)
+        .ok()
+        .is_some_and(|version| version.to_string() == receipt.installed_version);
+    if receipt.schema_version != 1
+        || receipt.operation != "injection-admission"
+        || receipt.requested != expected
+        || receipt.confirmed != expected
+        || !version_valid
+    {
+        return Err("injection-admission receipt fields are invalid".to_string());
+    }
+    let mut canonical = serde_json::to_vec(&receipt)
+        .map_err(|_| "injection-admission receipt cannot be canonicalized".to_string())?;
+    canonical.push(b'\n');
+    if canonical != bytes {
+        return Err("injection-admission receipt is not canonical".to_string());
     }
     Ok(receipt)
 }
@@ -450,6 +502,26 @@ pub(crate) async fn set_startup_mode_selected(
 ) -> Result<String, String> {
     let result = required(app, serial, AdbOperation::RequestStartupMode(mode)).await?;
     let receipt = parse_startup_mode_receipt(result.stdout.as_bytes(), mode)?;
+    Ok(receipt.installed_version)
+}
+
+/// Pause or resume the admission of new injection workers through the owner
+/// daemon. The device owner refuses a request without an installed product.
+pub(crate) async fn set_injection_admission_selected(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    paused: bool,
+) -> Result<String, String> {
+    let StartupInspection::Management { actions, .. } =
+        inspect_selected_device(app, serial).await?
+    else {
+        return Err("injection admission is unavailable outside installed management".to_string());
+    };
+    if !actions.injection_admission {
+        return Err("installed health does not authorize injection-admission changes".to_string());
+    }
+    let result = required(app, serial, AdbOperation::RequestInjectionAdmission(paused)).await?;
+    let receipt = parse_injection_admission_receipt(result.stdout.as_bytes(), paused)?;
     Ok(receipt.installed_version)
 }
 
@@ -813,6 +885,7 @@ mod tests {
                 logs: true,
                 uninstall: true,
                 upgrade: false,
+                injection_admission: true,
             },
             diagnostic: None,
         };
@@ -924,6 +997,103 @@ mod tests {
         assert!(!actions.logs);
         assert!(!actions.uninstall);
         assert!(!actions.upgrade);
+    }
+
+    #[test]
+    fn paused_probe_keeps_management_and_offers_the_admission_action() {
+        let healthy = older_healthy_probe();
+        let mut paused = parse_installed_probe(&healthy).unwrap();
+        paused.health = Some(Health::Paused);
+        paused.recovery_status = Some(RecoveryStatus::Managed);
+        paused.startup_control_available = Some(true);
+        let route = classify_probe(&serial(), paused, None).unwrap();
+        let StartupInspection::Management {
+            health, actions, ..
+        } = &route
+        else {
+            panic!("paused installation did not route to management");
+        };
+        assert_eq!(*health, Health::Paused);
+        assert_eq!(serde_json::to_value(&route).unwrap()["health"], "paused");
+        assert_eq!(
+            serde_json::to_value(&route).unwrap()["actions"]["injectionAdmission"],
+            true
+        );
+        // The hold is not a fault: management stays available. Only an update
+        // to other content waits for a resume.
+        assert!(actions.startup_mode);
+        assert!(actions.restore);
+        assert!(actions.logs);
+        assert!(actions.uninstall);
+        assert!(!actions.upgrade);
+        assert!(actions.injection_admission);
+
+        // A healthy running product may be paused; a faulty or stopped product
+        // needs its own recovery or start first.
+        let StartupInspection::Management { actions, .. } =
+            classify_probe(&serial(), parse_installed_probe(&healthy).unwrap(), None).unwrap()
+        else {
+            panic!("healthy installation did not route to management");
+        };
+        assert!(actions.injection_admission);
+        let mut stopped = parse_installed_probe(&healthy).unwrap();
+        stopped.daemon_status = Some(DaemonStatus::Stopped);
+        let StartupInspection::Management { actions, .. } =
+            classify_probe(&serial(), stopped, None).unwrap()
+        else {
+            panic!("stopped installation did not route to management");
+        };
+        assert!(!actions.injection_admission);
+        for (health, recovery) in [
+            (Health::Degraded, RecoveryStatus::Recoverable),
+            (Health::Unrecoverable, RecoveryStatus::Unrecoverable),
+        ] {
+            let mut faulty = parse_installed_probe(&healthy).unwrap();
+            faulty.health = Some(health);
+            faulty.recovery_status = Some(recovery);
+            let StartupInspection::Management { actions, .. } =
+                classify_probe(&serial(), faulty, None).unwrap()
+            else {
+                panic!("faulty installation did not route to management");
+            };
+            assert!(!actions.injection_admission, "{health:?}");
+        }
+    }
+
+    #[test]
+    fn injection_admission_receipt_must_confirm_the_requested_admission() {
+        let paused = b"{\"schemaVersion\":1,\"operation\":\"injection-admission\",\"requested\":\"paused\",\"confirmed\":\"paused\",\"installedVersion\":\"1.0.0-beta1\"}\n";
+        let open = b"{\"schemaVersion\":1,\"operation\":\"injection-admission\",\"requested\":\"open\",\"confirmed\":\"open\",\"installedVersion\":\"1.0.0-beta1\"}\n";
+        let receipt = parse_injection_admission_receipt(paused, true).unwrap();
+        assert_eq!(receipt.installed_version, "1.0.0-beta1");
+        parse_injection_admission_receipt(open, false).unwrap();
+        // The acknowledgement must name the requested resulting admission.
+        assert!(parse_injection_admission_receipt(open, true).is_err());
+        assert!(parse_injection_admission_receipt(paused, false).is_err());
+        let text = String::from_utf8(paused.to_vec()).unwrap();
+        for invalid in [
+            // No final LF, pretty printing and a trailing space are not canonical.
+            text.trim_end().to_string(),
+            serde_json::to_string_pretty(
+                &serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            )
+            .unwrap()
+                + "\n",
+            format!("{text} "),
+            text.replace("\"paused\"", "\"held\""),
+            text.replace("injection-admission", "startup-mode"),
+            text.replace("1.0.0-beta1", "01.0.0"),
+            text.replace(
+                "\"installedVersion\":\"1.0.0-beta1\"",
+                "\"installedVersion\":\"1.0.0-beta1\",\"userRevision\":3",
+            ),
+        ] {
+            assert!(
+                parse_injection_admission_receipt(invalid.as_bytes(), true).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(parse_injection_admission_receipt(b"", true).is_err());
     }
 
     #[test]

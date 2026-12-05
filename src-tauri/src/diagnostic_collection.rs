@@ -760,6 +760,7 @@ impl Evidence {
                                         | "generationId"
                                         | "catalogSha256"
                                         | "state"
+                                        | "injectionAdmission"
                                         | "health"
                                         | "startupMode"
                                         | "publisher"

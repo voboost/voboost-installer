@@ -132,6 +132,7 @@
         "notObserved": "No information",
         "healthValues": {
             "healthy": "Working",
+            "paused": "Injection paused",
             "degraded": "Needs restoration",
             "unrecoverable": "Cannot restore"
         },

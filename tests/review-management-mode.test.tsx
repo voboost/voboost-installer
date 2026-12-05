@@ -40,6 +40,7 @@ const inspection: Extract<StartupInspection, { route: 'management' }> = {
         logs: true,
         uninstall: true,
         upgrade: true,
+        injectionAdmission: false,
     },
     diagnostic: 'stock firmware identity changed',
 };
