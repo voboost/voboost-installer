@@ -84,6 +84,12 @@ pub(crate) enum StartupInspection {
         device_serial: String,
         installer_version: String,
     },
+    #[serde(rename = "cluster-install-pending")]
+    ClusterInstallPending {
+        device_serial: String,
+        installer_version: String,
+        diagnostic: Option<String>,
+    },
     #[serde(rename = "current-operation")]
     CurrentOperation {
         device_serial: String,
@@ -278,7 +284,7 @@ fn classify_probe(
 
 fn current_operation(
     serial: &DeviceSerial,
-    start: DeviceWorkflowStart,
+    start: &DeviceWorkflowStart,
 ) -> Option<StartupInspection> {
     let DeviceWorkflowStart::Existing(report) = start else {
         return None;
@@ -291,11 +297,11 @@ fn current_operation(
         installer_version: INSTALLER_VERSION.to_string(),
         operation: CurrentOperation {
             operation: operation_name(report.operation).to_string(),
-            transaction_id: report.transaction_id,
-            boot_id: report.boot_id,
+            transaction_id: report.transaction_id.clone(),
+            boot_id: report.boot_id.clone(),
             reboot_count: report.reboot_count,
             status_sequence: report.status_sequence,
-            phase: report.phase,
+            phase: report.phase.clone(),
             outcome: match report.outcome {
                 DeviceOutcome::Running => "running",
                 DeviceOutcome::RebootRequired => "reboot-required",
@@ -304,11 +310,42 @@ fn current_operation(
             }
             .to_string(),
             error_code: report.error.as_ref().map(|error| error.code.clone()),
-            error_message: report.error.map(|error| error.message),
+            error_message: report.error.as_ref().map(|error| error.message.clone()),
             retry_available: report.outcome == DeviceOutcome::Failed
                 && report.operation != DeviceOperation::Update,
         },
     })
+}
+
+async fn with_cluster_install_observation(
+    route: StartupInspection,
+    start: &DeviceWorkflowStart,
+    observe: impl AsyncFnOnce(&DeviceReport) -> Result<bool, String>,
+) -> Result<StartupInspection, String> {
+    if let (
+        StartupInspection::Management {
+            content_relation: ContentRelation::Same,
+            health: Health::Healthy | Health::Degraded,
+            device_serial,
+            installer_version,
+            diagnostic,
+            ..
+        },
+        DeviceWorkflowStart::Existing(report),
+    ) = (&route, start)
+    {
+        if report.operation == DeviceOperation::Install
+            && report.outcome == DeviceOutcome::Complete
+            && !observe(report).await?
+        {
+            return Ok(StartupInspection::ClusterInstallPending {
+                device_serial: device_serial.clone(),
+                installer_version: installer_version.clone(),
+                diagnostic: diagnostic.clone(),
+            });
+        }
+    }
+    Ok(route)
 }
 
 pub(crate) async fn required(
@@ -339,28 +376,57 @@ pub async fn inspect_installer_startup(
     device_serial: String,
 ) -> Result<StartupInspection, String> {
     let serial = cli_runner::selected_device(&app, Some(device_serial)).await?;
-    inspect_selected_device(&app, &serial).await
+    inspect_device(&app, &serial, true).await
 }
 
 pub(crate) async fn inspect_selected_device(
     app: &AppHandle,
     serial: &DeviceSerial,
 ) -> Result<StartupInspection, String> {
+    inspect_device(app, serial, false).await
+}
+
+async fn inspect_device(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    observe_cluster: bool,
+) -> Result<StartupInspection, String> {
     required(app, serial, AdbOperation::WaitForDevice).await?;
     required(app, serial, AdbOperation::Root).await?;
     required(app, serial, AdbOperation::WaitForDevice).await?;
     let operation = required(app, serial, AdbOperation::InspectOperation).await?;
     let parsed = device_workflow::parse_operation_inspection(operation.stdout.as_bytes())?;
-    if let Some(route) = current_operation(serial, parsed) {
+    if let Some(route) = current_operation(serial, &parsed) {
         return Ok(route);
     }
     let installed = required(app, serial, AdbOperation::InspectInstalled).await?;
+    let installed = installed.stdout.as_bytes();
     let expected = crate::commands::product::packaged_manifest_sha256().ok();
-    classify_probe(
+    let route = classify_probe(
         serial,
-        parse_installed_probe(installed.stdout.as_bytes())?,
+        parse_installed_probe(installed)?,
         expected.as_deref(),
-    )
+    )?;
+    if !observe_cluster {
+        return Ok(route);
+    }
+    with_cluster_install_observation(route, &parsed, async |report| {
+        let product = tokio::task::spawn_blocking(PackagedProduct::open_current)
+            .await
+            .map_err(|_| "Could not verify the packaged release")??;
+        if report.transaction_id != install_transaction_id(&product)? {
+            return Ok(true);
+        }
+        let (size, identity) = product.identity("voboost-app.apk")?;
+        device_workflow::verify_completed_install(
+            report,
+            installed,
+            &product.manifest_sha256()?,
+            (size, &identity),
+        )?;
+        device_workflow::cluster_install_ready(app, serial, &product).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -419,7 +485,7 @@ pub async fn retry_current_operation(
     operation: DeviceOperation,
     expected_transaction_id: String,
     expected_status_sequence: u64,
-) -> Result<(), String> {
+) -> Result<Option<serde_json::Value>, String> {
     if operation == DeviceOperation::Update {
         return Err("app-owned update has no desktop retry authority".to_string());
     }
@@ -427,14 +493,16 @@ pub async fn retry_current_operation(
     let serial = cli_runner::selected_device(&app, Some(device_serial)).await?;
     let _lock = cli_runner::acquire_device_lock(&app, &serial)?;
     if operation == DeviceOperation::Uninstall {
-        return device_workflow::retry_uninstall(
+        let outcome = device_workflow::retry_uninstall(
             &app,
             &serial,
             &expected_transaction_id,
             expected_status_sequence,
         )
-        .await
-        .map(|_| ());
+        .await?;
+        return serde_json::to_value(outcome)
+            .map(Some)
+            .map_err(|_| "Cannot encode removal result".into());
     }
     let product = if operation == DeviceOperation::Install {
         Some(PackagedProduct::open(&app)?)
@@ -470,7 +538,7 @@ pub async fn retry_current_operation(
         .await?;
         cli_runner::wait_until_ready(&app, &serial, None).await?;
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -618,7 +686,7 @@ mod tests {
             startup_mode,
             actions,
             ..
-        } = classify_probe(&serial(), probe, None).unwrap()
+        } = classify_probe(&serial(), probe, Some(&"a".repeat(64))).unwrap()
         else {
             panic!("healthy installation did not route to management");
         };
@@ -665,6 +733,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(receipt.installed_version, "1.0.0-beta1");
+    }
+
+    #[tokio::test]
+    async fn cluster_observation_gates_management_after_android_completion() {
+        let device = serial();
+        let installed = include_bytes!("../../tests/fixtures/wire/installed-healthy.json");
+        let installed = parse_installed_probe(installed).unwrap();
+        let terminal = device_workflow::parse_operation_inspection(include_bytes!(
+            "../../tests/fixtures/wire/operation-install-complete.json"
+        ))
+        .unwrap();
+        let matching = classify_probe(&device, installed.clone(), Some(&"88".repeat(32))).unwrap();
+        let pending =
+            with_cluster_install_observation(matching.clone(), &terminal, async |_| Ok(false))
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(pending).unwrap(),
+            serde_json::json!({
+                "route": "cluster-install-pending",
+                "deviceSerial": "vehicle-1",
+                "installerVersion": INSTALLER_VERSION,
+                "diagnostic": null
+            }),
+        );
+        assert_eq!(
+            with_cluster_install_observation(matching.clone(), &terminal, async |_| { Ok(true) })
+                .await
+                .unwrap(),
+            matching,
+        );
+        assert_eq!(
+            with_cluster_install_observation(matching.clone(), &terminal, async |_| {
+                Err("invalid Cluster installation evidence".into())
+            })
+            .await
+            .unwrap_err(),
+            "invalid Cluster installation evidence",
+        );
+
+        let foreign_release = classify_probe(&device, installed, Some(&"99".repeat(32))).unwrap();
+        assert_eq!(
+            with_cluster_install_observation(foreign_release.clone(), &terminal, async |_| {
+                panic!("a foreign release must not be checked")
+            })
+            .await
+            .unwrap(),
+            foreign_release,
+        );
+        assert_eq!(
+            with_cluster_install_observation(
+                matching.clone(),
+                &DeviceWorkflowStart::New,
+                async |_| { panic!("missing operation must not be checked") },
+            )
+            .await
+            .unwrap(),
+            matching,
+        );
     }
 
     #[test]
@@ -731,7 +858,7 @@ mod tests {
         );
         let start = device_workflow::parse_operation_inspection(bytes.as_bytes()).unwrap();
         let StartupInspection::CurrentOperation { operation, .. } =
-            current_operation(&serial(), start).unwrap()
+            current_operation(&serial(), &start).unwrap()
         else {
             panic!("failed update did not route to Current Operation");
         };
@@ -748,7 +875,7 @@ mod tests {
             "22".repeat(32)
         );
         let start = device_workflow::parse_operation_inspection(bytes.as_bytes()).unwrap();
-        let route = current_operation(&serial(), start).unwrap();
+        let route = current_operation(&serial(), &start).unwrap();
         let value = serde_json::to_value(route).unwrap();
         assert_eq!(
             value["operation"],

@@ -11,6 +11,12 @@ pub(super) struct Intent {
     directory: File,
     pending: CString,
     temporary: CString,
+    candidate: CString,
+    #[cfg(any(
+        test,
+        all(feature = "emulator-driver", target_os = "macos", voboost_native_adb)
+    ))]
+    candidate_temporary: CString,
 }
 
 impl Intent {
@@ -34,6 +40,13 @@ impl Intent {
             directory,
             pending: CString::new(format!("{key}.pending")).map_err(|_| INVALID)?,
             temporary: CString::new(format!("{key}.new")).map_err(|_| INVALID)?,
+            candidate: CString::new(format!("{key}.candidate")).map_err(|_| INVALID)?,
+            #[cfg(any(
+                test,
+                all(feature = "emulator-driver", target_os = "macos", voboost_native_adb)
+            ))]
+            candidate_temporary: CString::new(format!("{key}.candidate-new"))
+                .map_err(|_| INVALID)?,
         })
     }
 
@@ -58,20 +71,24 @@ impl Intent {
         if !valid_nonce(nonce) || self.load()?.is_some() {
             return Err(INVALID.into());
         }
-        if self.open_private(&self.temporary)?.is_some() {
-            self.unlink(&self.temporary)?;
+        self.write_record(&self.pending, &self.temporary, nonce.as_bytes())
+    }
+
+    fn write_record(&self, name: &CStr, temporary: &CStr, bytes: &[u8]) -> Result<(), String> {
+        if self.open_private(temporary)?.is_some() {
+            self.unlink(temporary)?;
         }
         let mut file = open_at(
             &self.directory,
-            &self.temporary,
+            temporary,
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
         )
         .map_err(|_| INVALID)?;
         private_file(&file)?;
-        file.write_all(nonce.as_bytes()).map_err(|_| INVALID)?;
+        file.write_all(bytes).map_err(|_| INVALID)?;
         file.sync_all().map_err(|_| INVALID)?;
         let fd = self.directory.as_raw_fd();
-        if unsafe { libc::renameat(fd, self.temporary.as_ptr(), fd, self.pending.as_ptr()) } != 0 {
+        if unsafe { libc::renameat(fd, temporary.as_ptr(), fd, name.as_ptr()) } != 0 {
             return Err(INVALID.into());
         }
         self.directory.sync_all().map_err(|_| INVALID.into())
@@ -83,6 +100,34 @@ impl Intent {
         }
         self.unlink(&self.pending)?;
         self.directory.sync_all().map_err(|_| INVALID.into())
+    }
+
+    pub(super) fn require_ordinary(&self) -> Result<(), String> {
+        let Some(nonce) = self.load()? else {
+            return Ok(());
+        };
+        if self
+            .candidate_binding()?
+            .is_some_and(|(bound_nonce, _)| bound_nonce == nonce)
+        {
+            return Err("Interrupted QNX stock observation requires its exact original signed candidate in the host driver".into());
+        }
+        Ok(())
+    }
+
+    fn candidate_binding(&self) -> Result<Option<(String, String)>, String> {
+        let Some(file) = self.open_private(&self.candidate)? else {
+            return Ok(None);
+        };
+        let mut record = String::new();
+        file.take(194)
+            .read_to_string(&mut record)
+            .map_err(|_| INVALID)?;
+        let (nonce, signature) = record.split_once('\n').ok_or(INVALID)?;
+        if !valid_nonce(nonce) || !valid_hex(signature, 128) {
+            return Err(INVALID.into());
+        }
+        Ok(Some((nonce.into(), signature.into())))
     }
 
     fn open_private(&self, name: &CStr) -> Result<Option<File>, String> {
@@ -101,6 +146,50 @@ impl Intent {
             return Err(INVALID.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(any(
+    test,
+    all(feature = "emulator-driver", target_os = "macos", voboost_native_adb)
+))]
+impl Intent {
+    pub(super) fn require_candidate(&self, signature: &str) -> Result<(), String> {
+        if !valid_hex(signature, 128) {
+            return Err("QNX stock observer candidate signature is invalid".into());
+        }
+        let Some(nonce) = self.load()? else {
+            return Ok(());
+        };
+        if self
+            .candidate_binding()?
+            .is_some_and(|(bound_nonce, bound_signature)| {
+                bound_nonce == nonce && bound_signature == signature
+            })
+        {
+            return Ok(());
+        }
+        Err("Interrupted QNX stock observation requires its exact original signed candidate".into())
+    }
+
+    pub(super) fn bind_candidate(&self, nonce: &str, signature: &str) -> Result<(), String> {
+        if !valid_nonce(nonce) || !valid_hex(signature, 128) || self.load()?.is_some() {
+            return Err(INVALID.into());
+        }
+        let _ = self.open_private(&self.candidate)?;
+        self.write_record(
+            &self.candidate,
+            &self.candidate_temporary,
+            format!("{nonce}\n{signature}").as_bytes(),
+        )
+    }
+
+    pub(super) fn clear_candidate(&self) -> Result<(), String> {
+        if self.load()?.is_some() {
+            return Err(INVALID.into());
+        }
+        self.unlink(&self.candidate)?;
+        self.directory.sync_all().map_err(|_| INVALID.into())
     }
 }
 
@@ -132,7 +221,11 @@ fn private_file(file: &File) -> Result<(), String> {
 }
 
 fn valid_nonce(value: &str) -> bool {
-    value.len() == 64
+    valid_hex(value, 64)
+}
+
+fn valid_hex(value: &str, length: usize) -> bool {
+    value.len() == length
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

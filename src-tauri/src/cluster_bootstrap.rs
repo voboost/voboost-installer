@@ -1,12 +1,15 @@
-//! Installer-owned exact603 bootstrap. All paths and commands stay in Rust.
-use crate::cluster_install::{
-    verify_pending_install, InstallAuthority, InstalledPendingActivation,
-};
-use crate::cluster_pairing::{self, BuildIdentity, PairingProfile, PreparedPairing};
+//! Protected stock observation and offline Cluster recovery.
+use crate::cluster_pairing::{self, PairingProfile, PreparedPairing};
 use crate::product_core::{ArtifactRole, ArtifactSource, VerifiedProduct};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
+#[cfg(test)]
+use voboost_contract_core::catalog::BuildIdentity;
+use voboost_contract_core::{
+    domain_operation::{QnxInstallAuthority, QnxInstallPending},
+    qnx_install::QnxInstallStage as Stage,
+};
 
 #[path = "cluster_helper_diagnostics.rs"]
 mod helper_diagnostics;
@@ -20,6 +23,8 @@ mod recovery_observation;
     all(feature = "desktop", target_os = "macos", voboost_native_adb)
 ))]
 mod stock_observation;
+#[cfg(all(feature = "emulator-driver", target_os = "macos", voboost_native_adb))]
+pub(crate) use stock_observation::observe_stock_for_candidate;
 #[cfg(all(feature = "desktop", target_os = "macos", voboost_native_adb))]
 pub(crate) use stock_observation::{observe_stock, StockObservation};
 
@@ -29,120 +34,13 @@ const STARTUP_SHA: &str = "c26b4913707a1e96933f48a07d6957857cc52853a7e405eb29b2a
 const GAUGE_SHA: &str = "e6891e977668d392e343296fd4adfcbb74268a7d1fa8c9b99f45a94e2d1da904";
 #[cfg(test)]
 const GAUGE_BUILD_ID: &str = "5bf6fa3c643e313cd450720bfbad7eb0";
-const MAX_ARTIFACT: usize = 31024 * 1024;
+use voboost_qconn::protected::MAX_BOOTSTRAP_ARTIFACT;
 
-/// Backend-only adapter; no method is a Tauri command or frontend argument.
-pub(crate) trait Transport {
-    fn recovery_progress(&mut self, _phase: &'static str) {}
-    fn recovery_diagnostic(&mut self, _level: &'static str, _message: &str) {}
-    fn protect_bootstrap_staging(&mut self) -> Result<(), String> {
-        Err("QNX protected bootstrap staging unavailable".into())
-    }
-    fn remove_owned_file(&mut self, _path: &str) -> Result<(), String> {
-        Err("Typed QNX owned-file retirement unavailable".into())
-    }
-    fn probe_absent(&mut self, _path: &str) -> Result<bool, String> {
-        Err("Typed QNX absence probe unavailable".into())
-    }
-    fn read(&mut self, path: &str, maximum: usize) -> Result<Vec<u8>, String>;
-    fn read_boot_identity(&mut self, path: &str) -> Result<Vec<u8>, String> {
-        self.read(path, 65)
-    }
-    fn upload(&mut self, path: &str, bytes: &[u8], mode: u32) -> Result<(), String>;
-    fn rename(&mut self, from: &str, to: &str) -> Result<(), String>;
-    fn launch(&mut self, executable: &str, argv: &[&str]) -> Result<(), String>;
-    fn dispatch_reboot(&mut self) -> Result<(), String> {
-        Err("Typed QNX reboot dispatch unavailable".into())
-    }
-    fn launch_receipt(&mut self, executable: &str, argv: &[&str]) -> Result<Vec<u8>, String>;
-    fn cancelled(&self) -> bool {
-        false
-    }
-}
+pub(crate) use voboost_qconn::bootstrap::Transport;
+use voboost_qconn::bootstrap::{finish_install, retire_bootstrap_helper, verify_removed_stage};
+#[cfg(test)]
+use voboost_qconn::bootstrap::{publish_original_bootfile, verify_preparation};
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Stage {
-    schema_version: u32,
-    transaction_id: String,
-    root: String,
-    stage_directory: String,
-    source_directory: String,
-    provision_directory: String,
-    bootfile: String,
-    integration_file: String,
-    receipt_file: String,
-    prepare_report_file: String,
-    effective_uid: u32,
-    root_uid: u32,
-    root_mode: u32,
-    existing_bootfile: bool,
-    existing_installation: bool,
-    startup_file: String,
-    startup_bytes: u64,
-    original_sha256: String,
-    anchor: String,
-    startup_profile: String,
-    root_device_id: String,
-    expected_executable: String,
-    expected_executable_sha256: String,
-    expected_executable_bytes: u64,
-    expected_build_ids: Vec<BuildIdentity>,
-}
-impl Stage {
-    fn parse(bytes: &[u8], transaction: &str) -> Result<Self, String> {
-        Self::parse_mode(bytes, transaction, false)
-    }
-    fn parse_mode(bytes: &[u8], transaction: &str, retained: bool) -> Result<Self, String> {
-        let stage: Self = serde_json::from_slice(bytes)
-            .map_err(|_| "QNX bootstrap stage observation is invalid")?;
-        let mut canonical = serde_json::to_vec(&stage).map_err(|e| e.to_string())?;
-        canonical.push(b'\n');
-        let directory = format!("/var/voboost-stage-{transaction}");
-        if canonical != bytes
-            || stage.schema_version != 1
-            || stage.transaction_id != transaction
-            || stage.root != "/var/voboost"
-            || stage.stage_directory != directory
-            || stage.source_directory != format!("{directory}/source")
-            || stage.provision_directory != format!("{directory}/provision")
-            || stage.bootfile != "/var/voboost/boot.json"
-            || stage.integration_file != format!("{directory}/integration.json")
-            || stage.receipt_file != format!("{directory}/receipt.json")
-            || stage.prepare_report_file != format!("{directory}/prepare.json")
-            || stage.effective_uid != 0
-            || stage.root_uid != 0
-            || stage.root_mode != 0o700
-            || stage.startup_file != "/scripts/startup_cluster.sh"
-            || (stage.startup_bytes == 0 || stage.startup_bytes > 1024 * 1024)
-            || !voboost_contract_core::digest(&stage.original_sha256)
-            || stage.anchor != "clusterboot &"
-            || stage.startup_profile != "clusterboot"
-            || stage.root_device_id.is_empty()
-            || stage.root_device_id.len() > 20
-            || stage.root_device_id.parse::<u64>().is_err()
-            || stage.expected_executable != "/usr/bin/gauge"
-            || !voboost_contract_core::digest(&stage.expected_executable_sha256)
-            || (stage.expected_executable_bytes == 0
-                || stage.expected_executable_bytes > 64 * 1024 * 1024)
-            || stage.expected_build_ids.len() != 1
-            || stage.expected_build_ids[0].path != "/usr/bin/gauge"
-            || (stage.expected_build_ids[0].build_id.is_empty()
-                || stage.expected_build_ids[0].build_id.len() > 128
-                || stage.expected_build_ids[0].build_id.len() % 2 != 0
-                || !stage.expected_build_ids[0]
-                    .build_id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        {
-            return Err("QNX protected bootstrap preconditions were not proved".into());
-        }
-        if (stage.existing_bootfile && !retained) || stage.existing_installation {
-            return Err("QNX pairing or installation already exists; preserve its authority and reconcile explicitly".into());
-        }
-        Ok(stage)
-    }
-}
 fn verify_stage_runtime_config(stage: &Stage, config: &serde_json::Value) -> Result<(), String> {
     if config["root"] != stage.root
         || config["expectedExecutable"] != stage.expected_executable
@@ -154,28 +52,6 @@ fn verify_stage_runtime_config(stage: &Stage, config: &serde_json::Value) -> Res
     Ok(())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Integration<'a> {
-    schema_version: u32,
-    bootfile: &'a str,
-    source_directory: &'a str,
-    provision_directory: &'a str,
-    startup_file: &'a str,
-    original_sha256: &'a str,
-    anchor: &'a str,
-    startup_profile: &'a str,
-    scope: &'a str,
-    root_device_id: &'a str,
-    transaction_id: &'a str,
-    challenge: &'a str,
-    receipt_file: &'a str,
-}
-
-pub(crate) struct BootstrapResult {
-    pub(crate) pending: InstalledPendingActivation,
-    pub(crate) pair_id: String,
-}
 fn canonical(value: &impl Serialize) -> Result<Vec<u8>, String> {
     let mut bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
@@ -191,34 +67,13 @@ fn artifact<S: ArtifactSource>(
     name: &str,
 ) -> Result<Vec<u8>, String> {
     let (length, _) = product.identity(name)?;
-    if length == 0 || length > MAX_ARTIFACT as u64 {
+    if length == 0 || length > MAX_BOOTSTRAP_ARTIFACT as u64 {
         return Err("QNX bootstrap artifact exceeds its bound".into());
     }
     let mut bytes = Vec::with_capacity(length as usize);
     product.copy_verified(name, &mut bytes)?;
     Ok(bytes)
 }
-fn poll<T: Transport>(transport: &mut T, path: &str) -> Result<Vec<u8>, String> {
-    let until = Instant::now() + Duration::from_secs(30);
-    loop {
-        if transport.cancelled() {
-            return Err("QNX bootstrap cancelled".into());
-        }
-        match transport.read(path, 16384) {
-            Ok(bytes) => return Ok(bytes),
-            Err(error) => {
-                if Instant::now() >= until {
-                    return Err(format!(
-                        "QNX bootstrap observation not available before deadline: {error}"
-                    ));
-                }
-            }
-        }
-        // Every retry follows an actual read; no PID or elapsed delay proves success.
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 // This command runs before pairing material exists. Retain only its bounded,
 // explicitly marked native failure, never arbitrary launcher output.
 fn check_prepare_output(bytes: &[u8], transaction: &str) -> Result<(), String> {
@@ -237,18 +92,6 @@ fn check_prepare_output(bytes: &[u8], transaction: &str) -> Result<(), String> {
         }
     }
     Err("QNX prepare-stage returned unexpected diagnostic output".into())
-}
-
-fn check_prepare_observation(
-    output: &[u8],
-    durable: &[u8],
-    transaction: &str,
-) -> Result<Stage, String> {
-    let stage = Stage::parse(durable, transaction)?;
-    if !output.is_empty() && output != durable {
-        return Err("QNX prepare-stage stdout differs from durable observation".into());
-    }
-    Ok(stage)
 }
 
 fn validate_recovery_product(
@@ -279,29 +122,6 @@ fn validate_recovery_product(
     authority.request_field("transactionId")?;
     authority.request_field("challenge")?;
     Ok(())
-}
-
-// Never overwrite a committed native pairing during forward recovery.
-fn publish_original_bootfile<T: Transport>(
-    transport: &mut T,
-    stage: &Stage,
-    bytes: &[u8],
-    retained: bool,
-) -> Result<(), String> {
-    if stage.existing_bootfile {
-        if !retained {
-            return Err("existing native authority requires retained pairing".into());
-        }
-        let mut observed = transport.read(&stage.bootfile, bytes.len())?;
-        let equal = observed == bytes;
-        observed.fill(0);
-        if !equal {
-            return Err("retained QNX bootfile authority differs".into());
-        }
-        Ok(())
-    } else {
-        transport.upload(&stage.bootfile, bytes, 0o600)
-    }
 }
 
 /// The verified helper checks the retained request identity against the fixed
@@ -846,15 +666,24 @@ fn validate_install_resume(
     }
 }
 
+fn read_stage_pairing_config(stage: &Stage, pairing: &PreparedPairing) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(&pairing.native_config)
+        .map_err(|_| "cannot read protected pairing config")?;
+    let config =
+        serde_json::from_slice(&bytes).map_err(|_| "generated pairing config is invalid")?;
+    verify_stage_runtime_config(stage, &config)?;
+    Ok(bytes)
+}
+
 /// Android authority must be durably provisioned before native authority is uploaded.
-pub(crate) fn install<S: ArtifactSource, T: Transport>(
+fn install<S: ArtifactSource, T: Transport>(
     product: &VerifiedProduct<S>,
     transport: &mut T,
     profile: &PairingProfile,
     pairing_directory: &Path,
     recovery: Option<&crate::cluster_uninstall::Export>,
     provision_android: impl FnOnce(&PreparedPairing) -> Result<(), String>,
-) -> Result<BootstrapResult, String> {
+) -> Result<QnxInstallPending, String> {
     let retained = pairing_directory.exists();
     let retained_pairing = if retained {
         let (pairing, identity) =
@@ -877,48 +706,64 @@ pub(crate) fn install<S: ArtifactSource, T: Transport>(
         return Err("signed native bootstrap helper role differs".into());
     }
     let transaction = nonce()?;
-    let helper_path = format!("/var/voboost-bootstrap-{transaction}");
     let helper_bytes = artifact(product, "voboost-cluster-daemon")?;
-    transport.protect_bootstrap_staging()?;
-    transport.upload(&helper_path, &helper_bytes, 0o700)?;
-    let prepare_output =
-        transport.launch_receipt(&helper_path, &[&helper_path, "prepare-stage", &transaction])?;
-    if !retained {
-        check_prepare_output(&prepare_output, &transaction)?;
+    let (helper_path, stage) = voboost_qconn::bootstrap::prepare(
+        transport,
+        &transaction,
+        &helper_bytes,
+        retained,
+        check_prepare_output,
+    )?;
+    let observed_profile = profile.with_observation(&stage)?;
+    // Resume keeps the process identity recorded by the original pairing.
+    let retained_pairing = retained_pairing
+        .map(|pairing| read_stage_pairing_config(&stage, &pairing).map(|bytes| (pairing, bytes)))
+        .transpose()?;
+    // A failed transfer of signed release artifacts must not create host authority.
+    transport.recovery_progress("transferring Cluster release artifacts");
+    let mut names = vec!["voboost.json", "voboost.json.sig"];
+    names.extend(
+        product
+            .manifest
+            .artifacts
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.role,
+                    ArtifactRole::QnxDaemon
+                        | ArtifactRole::QnxInit
+                        | ArtifactRole::QnxImplant
+                        | ArtifactRole::QnxRuntime
+                        | ArtifactRole::QnxAgentModule
+                        | ArtifactRole::QnxResourcePack
+                        | ArtifactRole::QnxResourceLedger
+                        | ArtifactRole::AgentCatalog
+                        | ArtifactRole::AgentCatalogSignature
+                        | ArtifactRole::RestoreAuthorization
+                        | ArtifactRole::RestoreSignature
+                )
+            })
+            .map(|entry| entry.file.as_str()),
+    );
+    for name in names {
+        transport.upload(
+            &format!("{}/{name}", stage.source_directory),
+            &artifact(product, name)?,
+            0o600,
+        )?;
     }
-    let report_path = format!("/var/voboost-stage-{transaction}/prepare.json");
-    let durable_prepare = poll(transport, &report_path)?;
-    let stage = if retained {
-        let stage = Stage::parse_mode(&durable_prepare, &transaction, true)?;
-        if !prepare_output.is_empty() && prepare_output != durable_prepare {
-            return Err("QNX prepare-stage stdout differs from durable observation".into());
+    let (pairing, config_bytes) = match retained_pairing {
+        Some(retained) => retained,
+        None => {
+            transport.recovery_progress("creating Cluster pairing");
+            let pairing = cluster_pairing::prepare(&observed_profile, pairing_directory)?;
+            let bytes = read_stage_pairing_config(&stage, &pairing)?;
+            (pairing, bytes)
         }
-        stage
-    } else {
-        check_prepare_observation(&prepare_output, &durable_prepare, &transaction)?
     };
-    if profile.root != stage.root || profile.expected_executable != stage.expected_executable {
-        return Err("pairing paths differ from native structural observations".into());
-    }
-    let mut observed_profile = profile.clone();
-    observed_profile.expected_build_ids = stage.expected_build_ids.clone();
-    let pairing = match retained_pairing {
-        Some(pairing) => pairing,
-        None => cluster_pairing::prepare(&observed_profile, pairing_directory)?,
-    };
-    // Retained IDs belong to this pairing's observed process identity. Do not
-    // silently rebind original authority to a changed executable on resume.
-    let paired_config: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(&pairing.native_config)
-            .map_err(|_| "cannot read protected pairing config")?,
-    )
-    .map_err(|_| "generated pairing config is invalid")?;
-    verify_stage_runtime_config(&stage, &paired_config)?;
-    // Root uninstall must retain this pairing even if the host disappears during
-    // the native install. Never reverse this ordering or remove it on failure.
-    let pending = with_android_authority(&pairing, provision_android, || {
-        let config_bytes = std::fs::read(&pairing.native_config)
-            .map_err(|_| "cannot read protected pairing config")?;
+    // Root uninstall retains this pairing before native authority can be uploaded.
+    transport.recovery_progress("provisioning Cluster pairing on Android");
+    with_android_authority(&pairing, provision_android, || {
         let config: serde_json::Value = serde_json::from_slice(&config_bytes)
             .map_err(|_| "generated pairing config is invalid")?;
         let field = |name: &str| -> Result<&str, String> {
@@ -944,83 +789,10 @@ pub(crate) fn install<S: ArtifactSource, T: Transport>(
         let challenge = nonce()?;
         let product_sha = product.install_transaction_id();
         let (_, catalog_sha) = product.identity("agents.json")?;
-        // Native stage owner/mode checks and exclusive qconn creation protect each input.
-        publish_original_bootfile(transport, &stage, &config_bytes, retained)?;
-        for path in [
-            &pairing.native_signing_seed,
-            &pairing.native_server_certificate,
-            &pairing.native_server_private_key,
-            &pairing.native_client_ca,
-        ] {
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("pairing filename invalid")?;
-            let mut bytes =
-                std::fs::read(path).map_err(|_| "cannot read protected native pairing material")?;
-            let result = transport.upload(
-                &format!("{}/{name}", stage.provision_directory),
-                &bytes,
-                0o600,
-            );
-            bytes.fill(0);
-            result?;
-        }
-        let mut names = vec!["voboost.json", "voboost.json.sig"];
-        names.extend(
-            product
-                .manifest
-                .artifacts
-                .iter()
-                .filter(|entry| {
-                    matches!(
-                        entry.role,
-                        ArtifactRole::QnxDaemon
-                            | ArtifactRole::QnxInit
-                            | ArtifactRole::QnxImplant
-                            | ArtifactRole::QnxRuntime
-                            | ArtifactRole::QnxAgentModule
-                            | ArtifactRole::QnxResourcePack
-                            | ArtifactRole::QnxResourceLedger
-                            | ArtifactRole::AgentCatalog
-                            | ArtifactRole::AgentCatalogSignature
-                            | ArtifactRole::RestoreAuthorization
-                            | ArtifactRole::RestoreSignature
-                    )
-                })
-                .map(|entry| entry.file.as_str()),
-        );
-        for name in names {
-            transport.upload(
-                &format!("{}/{name}", stage.source_directory),
-                &artifact(product, name)?,
-                0o600,
-            )?;
-        }
-        let integration = Integration {
-            schema_version: 1,
-            bootfile: &stage.bootfile,
-            source_directory: &stage.source_directory,
-            provision_directory: &stage.provision_directory,
-            startup_file: &stage.startup_file,
-            original_sha256: &stage.original_sha256,
-            anchor: &stage.anchor,
-            startup_profile: &stage.startup_profile,
-            scope: "persistent",
-            root_device_id: &stage.root_device_id,
-            transaction_id: &transaction,
-            challenge: &challenge,
-            receipt_file: &stage.receipt_file,
-        };
-        transport.upload(&stage.integration_file, &canonical(&integration)?, 0o600)?;
-        transport.launch(
-            &helper_path,
-            &[&helper_path, "install", &stage.integration_file],
-        )?;
-        let receipt = poll(transport, &stage.receipt_file)?;
-        let pending = verify_pending_install(
-            &receipt,
-            &InstallAuthority {
+        let applied = voboost_qconn::bootstrap::apply(
+            transport,
+            &stage,
+            &QnxInstallAuthority {
                 qnx_public_key: &public,
                 pair_id,
                 authority_epoch: epoch,
@@ -1029,139 +801,24 @@ pub(crate) fn install<S: ArtifactSource, T: Transport>(
                 release_manifest_sha256: &product_sha,
                 catalog_sha256: &catalog_sha,
             },
+            &config_bytes,
+            retained,
+            |name| {
+                let path = match name {
+                    "qnx-signing.seed" => &pairing.native_signing_seed,
+                    "server.crt" => &pairing.native_server_certificate,
+                    "server.key" => &pairing.native_server_private_key,
+                    "client-ca.crt" => &pairing.native_client_ca,
+                    _ => return Err("invalid native pairing member".into()),
+                };
+                std::fs::read(path)
+                    .map_err(|_| "cannot read protected native pairing material".into())
+            },
         )?;
         finish_install(transport, &helper_path, &transaction)?;
         retire_bootstrap_helper(transport, &helper_path, &helper_bytes)?;
-        Ok(pending)
-    })?;
-    // The protected host pairing remains the authority for later removal.
-    // Only verified uninstall retires it.
-    let pair_id = paired_config["pairId"]
-        .as_str()
-        .ok_or("generated pairing authority missing")?
-        .to_owned();
-    Ok(BootstrapResult { pending, pair_id })
-}
-
-fn boot_token(bytes: &[u8]) -> Option<&str> {
-    let token = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
-    voboost_contract_core::digest(token).then_some(token)
-}
-
-fn installed_service_ready<T: Transport>(transport: &mut T, pair_id: &str) -> Result<bool, String> {
-    let pair_boot = transport.read_boot_identity(&format!("/dev/shmem/voboost-boot-{pair_id}"))?;
-    let pair_boot = boot_token(&pair_boot).ok_or("QNX paired boot identity invalid")?;
-    let delivery = transport.read("/var/voboost/supervisor.delivery", 2048)?;
-    let mut delivery = std::str::from_utf8(&delivery)
-        .map_err(|_| "QNX startup delivery is invalid")?
-        .lines();
-    if delivery.next() != Some("VBCSUP1") || delivery.next() != Some(pair_boot) {
-        return Ok(false);
-    }
-    let service: serde_json::Value =
-        serde_json::from_slice(&transport.read("/var/voboost/service.json", 2048)?)
-            .map_err(|_| "QNX service record is invalid")?;
-    let Some(pid) = service["pid"].as_u64().filter(|pid| *pid > 0) else {
-        return Ok(false);
-    };
-    if service["schemaVersion"] != 1
-        || service["running"] != true
-        || service["bootId"].as_str() != Some(pair_boot)
-    {
-        return Ok(false);
-    }
-    let pid = pid.to_string();
-    let processes = transport.launch_receipt("/bin/pidin", &["/bin/pidin", "-p", &pid, "ar"])?;
-    Ok(String::from_utf8_lossy(&processes).lines().any(|line| {
-        let mut words = line.split_whitespace();
-        words.next() == Some(pid.as_str())
-            && words.next() == Some("/var/voboost/bin/voboost-cluster-daemon")
-            && words.next() == Some("daemon")
-            && words.next() == Some("/var/voboost/boot.json")
-    }))
-}
-
-pub(crate) fn activate_after_install<T: Transport>(
-    transport: &mut T,
-    pair_id: &str,
-) -> Result<(), String> {
-    const SUPERVISOR_BOOT: &str = "/dev/shmem/voboost-supervisor-boot";
-    if !voboost_contract_core::digest(pair_id) {
-        return Err("QNX activation pairing invalid".into());
-    }
-    if installed_service_ready(transport, pair_id).unwrap_or(false) {
-        return Ok(());
-    }
-    let prior = transport.read_boot_identity(SUPERVISOR_BOOT)?;
-    boot_token(&prior).ok_or("QNX activation initial boot identity invalid")?;
-    if transport.cancelled() {
-        return Err("QNX activation cancelled; installation retained".into());
-    }
-    transport.recovery_progress("restarting QNX to activate the installed service");
-    // A reboot can disconnect its own launcher. Only fresh boot evidence
-    // authorizes success; do not send another reboot on a missing reply.
-    let _ = transport.dispatch_reboot();
-    let deadline = Instant::now() + Duration::from_secs(180);
-    let mut new_boot = false;
-    while !transport.cancelled() && Instant::now() < deadline {
-        if let Ok(current) = transport.read_boot_identity(SUPERVISOR_BOOT) {
-            new_boot = current != prior && boot_token(&current).is_some();
-            if new_boot && installed_service_ready(transport, pair_id).unwrap_or(false) {
-                return Ok(());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    Err(if new_boot {
-        "QNX rebooted, but the installed service did not become ready; installation retained"
-    } else {
-        "QNX did not confirm a fresh boot for activation; installation retained"
-    }
-    .into())
-}
-
-fn retire_bootstrap_helper<T: Transport>(
-    transport: &mut T,
-    helper: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let failure = |step| format!("QNX bootstrap helper {step}: {helper}");
-    if transport
-        .read(helper, bytes.len())
-        .map_err(|_| failure("identity unreadable"))?
-        != bytes
-    {
-        return Err(failure("identity changed"));
-    }
-    transport
-        .remove_owned_file(helper)
-        .map_err(|_| failure("retirement unacknowledged"))?;
-    if !transport
-        .probe_absent(helper)
-        .map_err(|_| failure("absence unreadable"))?
-    {
-        return Err(failure("absence unproved"));
-    }
-    Ok(())
-}
-
-/// The native journal makes this exact transaction retryable after a lost ACK.
-/// Never infer retirement from transport EOF or a generic missing-file error.
-fn finish_install<T: Transport>(
-    transport: &mut T,
-    helper: &str,
-    transaction: &str,
-) -> Result<(), String> {
-    for _ in 0..3 {
-        if let Ok(bytes) =
-            transport.launch_receipt(helper, &[helper, "finish-install", transaction])
-        {
-            if verify_removed_stage(&bytes, transaction).is_ok() {
-                return Ok(());
-            }
-        }
-    }
-    Err("Cluster installed successfully but bootstrap stage retirement was not acknowledged; pairing retained".into())
+        Ok(applied.pending)
+    })
 }
 
 /// The remote operation cannot start until root has committed uninstall authority.
@@ -1513,97 +1170,13 @@ pub(crate) fn finish_uninstall<T: Transport>(
     verify_removed_stage(&bytes, transaction)
 }
 
-fn verify_removed_stage(bytes: &[u8], transaction: &str) -> Result<(), String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Removed {
-        schema_version: u32,
-        transaction_id: String,
-        stage_absent: bool,
-    }
-    let removed: Removed = serde_json::from_slice(bytes)
-        .map_err(|_| "Cluster finalization stage cleanup acknowledgement unavailable")?;
-    if removed.schema_version != 1 || removed.transaction_id != transaction || !removed.stage_absent
-    {
-        return Err("Cluster finalization stage was not removed".into());
-    }
-    Ok(())
-}
-
-// These are QNX constants from the pinned libc 0.2.189 NTO backend, not host flags.
-const QNX_NOFOLLOW: u32 = 0o010000;
-const QNX_CREATE_EXCLUSIVE: u32 = 0o000001 | 0o000400 | 0o002000 | QNX_NOFOLLOW;
-
-pub(crate) fn read_file<R: std::io::Read, W: std::io::Write>(
-    wire: &mut crate::cluster_qconn::Qconn<R, W>,
-    path: &str,
-    maximum: usize,
-) -> Result<Vec<u8>, String> {
-    read_protected(wire, path, maximum, 0o100000)
-}
-
-fn read_protected<R: std::io::Read, W: std::io::Write>(
-    wire: &mut crate::cluster_qconn::Qconn<R, W>,
-    path: &str,
-    maximum: usize,
-    kind: u64,
-) -> Result<Vec<u8>, String> {
-    let (fd, mode, size) = wire.open(path, QNX_NOFOLLOW, 0)?;
-    let result = (|| {
-        if mode & 0o170000 != kind || mode & 0o077 != 0 || size > maximum as u64 {
-            return Err("QNX protected file metadata differs".into());
-        }
-        let mut bytes = Vec::with_capacity(size as usize);
-        while bytes.len() < size as usize {
-            let count = (size as usize - bytes.len()).min(65536);
-            let chunk = wire.read(fd, bytes.len() as u64, count)?;
-            if chunk.len() != count {
-                return Err("QNX protected file readback is incomplete".into());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
-    })();
-    let closed = wire.close(fd);
-    result.and_then(|bytes| closed.map(|()| bytes))
-}
-pub(crate) fn upload_file<R: std::io::Read, W: std::io::Write>(
-    wire: &mut crate::cluster_qconn::Qconn<R, W>,
-    path: &str,
-    bytes: &[u8],
-    mode: u32,
-) -> Result<(), String> {
-    if bytes.is_empty() || bytes.len() > MAX_ARTIFACT || !matches!(mode, 0o600 | 0o700) {
-        return Err("QNX bootstrap upload bounds rejected".into());
-    }
-    let (fd, actual_mode, size) = wire.open(path, QNX_CREATE_EXCLUSIVE, mode)?;
-    let result: Result<(), String> = (|| {
-        if actual_mode & 0o170000 != 0o100000 || actual_mode & 0o777 != mode as u64 || size != 0 {
-            return Err("QNX new file metadata differs".into());
-        }
-        wire.chown_root(fd)?;
-        wire.chmod(fd, mode)?;
-        for (index, chunk) in bytes.chunks(65536).enumerate() {
-            wire.write(fd, (index * 65536) as u64, chunk)?;
-        }
-        Ok(())
-    })();
-    let closed = wire.close(fd);
-    result?;
-    closed?;
-    let mut observed = read_file(wire, path, bytes.len())?;
-    let equal = observed == bytes;
-    observed.fill(0);
-    if !equal {
-        return Err("QNX bootstrap byte readback differs".into());
-    }
-    Ok(())
-}
-
 #[cfg(all(feature = "desktop", target_os = "macos", voboost_native_adb))]
 mod native {
     use super::*;
-    use crate::adb::{StreamCompletion, StreamReader, StreamWriter};
+    use crate::adb::{
+        StreamCompletion, StreamReader, StreamWriter, OPERATION_CANCELLED_OR_TIMED_OUT,
+        STREAM_DEADLINE_EXCEEDED,
+    };
     use crate::cluster_qconn::Qconn;
     use crate::commands::device_lock::{retain_serial_supervision, SerialSupervisionGuard};
     use crate::device_core::DeviceSerial;
@@ -1712,6 +1285,50 @@ mod native {
         };
         words.into_iter().map(str::to_string).collect()
     }
+    fn wait_for_qconn(
+        deadline: std::time::Instant,
+        cancelled: &AtomicBool,
+        mut probe: impl FnMut(Duration) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut waiting = false;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(
+                    "Cluster network did not become ready; Android installation retained".into(),
+                );
+            }
+            match probe(remaining.min(Duration::from_secs(5))) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if !cancelled.load(Ordering::Acquire)
+                        && (error.contains("Network is unreachable")
+                            || error.contains("No route to host")
+                            || error.contains("Connection refused")
+                            || error.contains("Connection timed out")
+                            || matches!(
+                                error.trim_end(),
+                                "native ADB stream exited Some(1): nc: Timeout"
+                                    | OPERATION_CANCELLED_OR_TIMED_OUT
+                                    | STREAM_DEADLINE_EXCEEDED
+                            )) =>
+                {
+                    // A probe's native channel has already stopped here. Only
+                    // readiness gives its local deadline a fresh attempt.
+                    if !waiting {
+                        crate::utils::logger::log("INFO", "Waiting for the Cluster network");
+                        waiting = true;
+                    }
+                    std::thread::sleep(
+                        Duration::from_secs(1)
+                            .min(deadline.saturating_duration_since(std::time::Instant::now())),
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     impl NativeTransport {
         pub(crate) fn new(keys: &Path, serial: &DeviceSerial, cancelled: Arc<AtomicBool>) -> Self {
             let emulator = serial.emulator_console_port().is_some();
@@ -1722,6 +1339,15 @@ mod native {
                 cancelled,
             }
         }
+        pub(crate) fn wait_for_network(&mut self) -> Result<(), String> {
+            let cancelled = Arc::clone(&self.cancelled);
+            wait_for_qconn(
+                std::time::Instant::now() + Duration::from_secs(120),
+                &cancelled,
+                |remaining| self.session(remaining, |wire| wire.begin_file()),
+            )
+        }
+
         fn session<T>(
             &mut self,
             deadline: Duration,
@@ -1757,8 +1383,8 @@ mod native {
                 watcher: Some(watcher),
             };
             let result = operation(channel.wire.as_mut().expect("owned qconn wire"));
-            let closed = channel.close();
-            result.and_then(|value| closed.map(|()| value))
+            channel.close()?;
+            result
         }
     }
     impl Transport for NativeTransport {
@@ -1769,27 +1395,12 @@ mod native {
             crate::utils::logger::log(level, message);
         }
         fn protect_bootstrap_staging(&mut self) -> Result<(), String> {
-            use super::stock_observation::staging;
-
             // Fixed OEM utilities only. The native helper repeats the mount and
             // metadata checks on pinned descriptors before it uses authority.
-            let mut paths = vec!["/bin/ls", "-ldni"];
-            paths.extend(staging::METADATA.iter().map(|&(path, _)| path));
-            staging::metadata(&self.launch_receipt("/bin/ls", &paths)?)?;
-            let root = self.launch_receipt("/bin/df", &["/bin/df", "-g", "/"])?;
-            let root = staging::root_mount(&root)?;
-            for &(path, _) in staging::METADATA {
-                if matches!(path, "/" | "/var") {
-                    continue;
-                }
-                let observed = self.launch_receipt("/bin/df", &["/bin/df", "-g", path])?;
-                if staging::root_mount(&observed)? != root {
-                    return Err("QNX staging OEM path is on a different filesystem".into());
-                }
-            }
-            let var = self.launch_receipt("/bin/df", &["/bin/df", "-g", "/var"])?;
-            staging::var_mount(&var, &root)?;
-            if root.is_readonly() {
+            let readonly = voboost_qconn::install_staging::verify(|command, args| {
+                self.launch_receipt(command, args)
+            })?;
+            if readonly {
                 self.session(Duration::from_secs(5), |wire| {
                     wire.begin_file()?;
                     wire.probe_readonly_startup()
@@ -1806,7 +1417,7 @@ mod native {
         fn probe_absent(&mut self, path: &str) -> Result<bool, String> {
             self.session(Duration::from_secs(5), |wire| {
                 wire.begin_file()?;
-                wire.probe_absent(path, QNX_NOFOLLOW)
+                wire.probe_absent(path, voboost_qconn::protected::NOFOLLOW)
             })
         }
         fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
@@ -1821,20 +1432,25 @@ mod native {
         fn read(&mut self, path: &str, maximum: usize) -> Result<Vec<u8>, String> {
             self.session(Duration::from_secs(5), |wire| {
                 wire.begin_file()?;
-                read_file(wire, path, maximum)
+                voboost_qconn::protected::read_file(wire, path, maximum)
             })
         }
         fn read_boot_identity(&mut self, path: &str) -> Result<Vec<u8>, String> {
             self.session(Duration::from_secs(5), |wire| {
                 wire.begin_file()?;
-                // QNX reports POSIX shared-memory objects as S_IFNAM.
-                read_protected(wire, path, 65, 0o050000)
+                voboost_qconn::protected::read_boot_identity(wire, path)
             })
         }
         fn upload(&mut self, path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
             self.session(Duration::from_secs(60), |wire| {
                 wire.begin_file()?;
-                upload_file(wire, path, bytes, mode)
+                voboost_qconn::protected::upload_file(
+                    wire,
+                    path,
+                    bytes,
+                    mode,
+                    MAX_BOOTSTRAP_ARTIFACT,
+                )
             })
         }
         fn launch(&mut self, executable: &str, argv: &[&str]) -> Result<(), String> {
@@ -1862,6 +1478,88 @@ mod native {
     #[cfg(test)]
     mod logging_tests {
         use super::*;
+
+        #[test]
+        fn qconn_readiness_recovers_after_android_nc_timeout() {
+            let mut probes = 0;
+            let result = wait_for_qconn(
+                std::time::Instant::now() + Duration::from_secs(10),
+                &AtomicBool::new(false),
+                |bound| {
+                    assert!(bound <= Duration::from_secs(5));
+                    probes += 1;
+                    if probes == 1 {
+                        return Err("native ADB stream exited Some(1): nc: Timeout".into());
+                    }
+                    Ok(())
+                },
+            );
+
+            assert_eq!(result, Ok(()));
+            assert_eq!(probes, 2);
+        }
+
+        #[test]
+        fn qconn_readiness_recovers_after_owned_probe_deadline() {
+            for failure in [
+                "native ADB operation cancelled or timed out",
+                "native ADB stream deadline exceeded",
+            ] {
+                let mut probes = 0;
+                let result = wait_for_qconn(
+                    std::time::Instant::now() + Duration::from_secs(10),
+                    &AtomicBool::new(false),
+                    |_| {
+                        probes += 1;
+                        if probes == 1 {
+                            return Err(failure.into());
+                        }
+                        Ok(())
+                    },
+                );
+                assert_eq!(result, Ok(()), "{failure}");
+                assert_eq!(probes, 2);
+            }
+        }
+
+        #[test]
+        fn qconn_readiness_does_not_retry_after_explicit_cancellation() {
+            let cancelled = AtomicBool::new(false);
+            let mut probes = 0;
+            let failure = "native ADB operation cancelled or timed out";
+            let result = wait_for_qconn(
+                std::time::Instant::now() + Duration::from_secs(10),
+                &cancelled,
+                |_| {
+                    probes += 1;
+                    cancelled.store(true, Ordering::Release);
+                    Err(failure.into())
+                },
+            );
+            assert_eq!(result, Err(failure.into()));
+            assert_eq!(probes, 1);
+        }
+
+        #[test]
+        fn qconn_readiness_does_not_retry_unknown_transport_or_protocol_errors() {
+            for failure in [
+                "native ADB stream exited Some(1): nc: Permission denied",
+                "native ADB stream termination not observed before cleanup deadline",
+                "QNX bootstrap response rejected: file service",
+            ] {
+                let mut probes = 0;
+                let result = wait_for_qconn(
+                    std::time::Instant::now() + Duration::from_secs(10),
+                    &AtomicBool::new(false),
+                    |_| {
+                        probes += 1;
+                        Err(failure.into())
+                    },
+                );
+                assert_eq!(result, Err(failure.into()));
+                assert_eq!(probes, 1);
+            }
+        }
 
         #[test]
         fn reboot_dispatch_uses_the_fixed_command_and_keeps_pty_until_eof() {
@@ -2300,6 +1998,8 @@ mod tests {
         struct Fake {
             files: std::collections::BTreeMap<String, Vec<u8>>,
             interrupt: bool,
+            interrupt_release_transfer: bool,
+            lose_launch_ack: bool,
             product: String,
             catalog: String,
             install_count: usize,
@@ -2330,7 +2030,7 @@ mod tests {
             fn upload(&mut self, path: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
                 if path.starts_with("/var/voboost-bootstrap-") {
                     assert_eq!(mode, 0o700);
-                } else if path.starts_with("/var/") {
+                } else if path.starts_with("/var/") && !path.contains("/source/") {
                     assert!(
                         self.android_provisioned.get(),
                         "Android authority must precede native writes"
@@ -2338,6 +2038,9 @@ mod tests {
                 }
                 if path.contains("/source/") {
                     assert_eq!(mode, 0o600);
+                    if self.interrupt_release_transfer && path.ends_with("/voboost.json") {
+                        return Err("injected release transfer failure".into());
+                    }
                 }
                 if path.ends_with("/qnx-signing.seed") && self.interrupt {
                     self.interrupt = false;
@@ -2425,7 +2128,11 @@ mod tests {
                             self.files.contains_key("/var/voboost/boot.json");
                         let bytes = canonical(&report)?;
                         self.files.insert(report.prepare_report_file, bytes.clone());
-                        Ok(bytes)
+                        if self.lose_launch_ack {
+                            Err("prepare receipt response disconnected".into())
+                        } else {
+                            Ok(bytes)
+                        }
                     }
                     "finish-install" => Ok(format!(
                         "{{\"schemaVersion\":1,\"transactionId\":\"{}\",\"stageAbsent\":true}}",
@@ -2442,10 +2149,11 @@ mod tests {
             }
             fn launch(&mut self, _: &str, argv: &[&str]) -> Result<(), String> {
                 assert_eq!(argv[1], "install");
-                let input: serde_json::Value =
-                    serde_json::from_slice(&self.files[argv[2]]).unwrap();
+                let input = voboost_contract_core::qnx_install::QnxIntegration::parse(
+                    &self.files[argv[2]],
+                )?;
                 for (name, expected) in &self.resources {
-                    let path = format!("{}/{name}", input["sourceDirectory"].as_str().unwrap());
+                    let path = format!("{}/{name}", input.source_directory);
                     assert_eq!(
                         self.files.get(&path),
                         Some(expected),
@@ -2457,14 +2165,14 @@ mod tests {
                     serde_json::from_slice(&self.files["/var/voboost/boot.json"]).unwrap();
                 let seed_path = format!(
                     "{}/qnx-signing.seed",
-                    input["provisionDirectory"].as_str().unwrap()
+                    input.provision_directory.as_deref().unwrap()
                 );
                 let seed: [u8; 32] = self.files[&seed_path].as_slice().try_into().unwrap();
                 let signer = SigningKey::from_bytes(&seed);
                 let pair = config["pairId"].as_str().unwrap();
                 let epoch = config["authorityEpoch"].as_str().unwrap();
-                let challenge = input["challenge"].as_str().unwrap();
-                let transaction = input["transactionId"].as_str().unwrap();
+                let challenge = &input.challenge;
+                let transaction = &input.transaction_id;
                 let desired = hex::encode(Sha256::digest(b"[]\n"));
                 // Exact canonical native envelope field order, signed by original authority.
                 let bytes = format!("{{\"schemaVersion\":1,\"pairId\":\"{pair}\",\"authorityEpoch\":\"{epoch}\",\"challenge\":\"{challenge}\",\"report\":{{\"schemaVersion\":2,\"domain\":\"cluster\",\"operation\":\"install\",\"phase\":\"install\",\"outcome\":\"pending\",\"transactionId\":\"{transaction}\",\"releaseManifestSha256\":\"{}\",\"catalogSha256\":\"{}\",\"generationId\":null,\"desiredRevision\":0,\"desiredSha256\":\"{desired}\",\"bootId\":null,\"daemonEpoch\":null,\"installedEvidence\":null}}}}\n", self.product, self.catalog).into_bytes();
@@ -2473,9 +2181,12 @@ mod tests {
                 let mut envelope = (bytes.len() as u32).to_be_bytes().to_vec();
                 envelope.extend_from_slice(&bytes);
                 envelope.extend_from_slice(&signer.sign(&transcript).to_bytes());
-                self.files
-                    .insert(input["receiptFile"].as_str().unwrap().into(), envelope);
-                Ok(())
+                self.files.insert(input.receipt_file, envelope);
+                if self.lose_launch_ack {
+                    Err("install launch response disconnected".into())
+                } else {
+                    Ok(())
+                }
             }
         }
         let profile = PairingProfile {
@@ -2485,7 +2196,7 @@ mod tests {
                 path: "/usr/bin/gauge".into(),
                 build_id: GAUGE_BUILD_ID.into(),
             }],
-            profile: cluster_pairing::Applicability {
+            profile: voboost_contract_core::qnx_pairing::Applicability {
                 chip: None,
                 vehicle: None,
                 powertrain: None,
@@ -2501,6 +2212,8 @@ mod tests {
         let mut fake = Fake {
             files: Default::default(),
             interrupt: true,
+            interrupt_release_transfer: false,
+            lose_launch_ack: false,
             product: product.install_transaction_id(),
             catalog: product.identity("agents.json").unwrap().1,
             install_count: 0,
@@ -2509,6 +2222,25 @@ mod tests {
             resources,
             android_provisioned: android_provisioned.clone(),
         };
+        let interrupted_pairing = root.join("interrupted-release-transfer");
+        fake.interrupt_release_transfer = true;
+        let error = install(
+            &product,
+            &mut fake,
+            &profile,
+            &interrupted_pairing,
+            None,
+            |_| panic!("failed artifact transfer must precede Android provisioning"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error, "injected release transfer failure");
+        assert!(!interrupted_pairing.exists());
+        assert!(!fake.files.contains_key("/var/voboost/boot.json"));
+        fake.interrupt_release_transfer = false;
+        fake.files.clear();
+        fake.phases.clear();
+
         let fresh_pairing = root.join("fresh-pairing");
         fake.interrupt = false;
         install(&product, &mut fake, &profile, &fresh_pairing, None, |_| {
@@ -2585,6 +2317,7 @@ mod tests {
         assert_eq!(fake.files["/var/voboost/boot.json"], original);
         assert_eq!(fs::read(pairing.join("config.json")).unwrap(), original);
         fake.observed_build_id = GAUGE_BUILD_ID.into();
+        fake.lose_launch_ack = true;
         let result = install(
             &product,
             &mut fake,
@@ -2598,13 +2331,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(result.pending.release_manifest_sha256, fake.product);
+        assert_eq!(result.release_manifest_sha256, fake.product);
         assert_eq!(fake.files["/var/voboost/boot.json"], original);
-        assert_eq!(fake.install_count, 1);
+        assert_eq!(
+            fake.install_count, 1,
+            "lost launcher replies must not replay native install"
+        );
         assert!(
             pairing.exists(),
             "recovery retains original authority for pending uninstall"
         );
+        assert!(fake.phases.ends_with(&[
+            "transferring Cluster release artifacts",
+            "provisioning Cluster pairing on Android",
+        ]));
+        fake.phases.clear();
         let error = recover_uninstall(
             &observer,
             &observer,
@@ -3083,8 +2824,6 @@ mod tests {
             "QNX prepare-stage returned unexpected diagnostic output"
         );
     }
-    use crate::cluster_qconn::Qconn;
-    use std::io::Cursor;
     #[derive(Default)]
     struct FinalizationTransport {
         files: std::collections::BTreeMap<String, Vec<u8>>,
@@ -3722,12 +3461,12 @@ mod tests {
         let transaction = "1".repeat(64);
         let bytes = canonical(&stage(&transaction)).unwrap();
         assert!(check_prepare_output(&bytes, &transaction).is_ok());
-        assert!(check_prepare_observation(&bytes, &bytes, &transaction).is_ok());
-        assert!(check_prepare_observation(&bytes, b"", &transaction).is_err());
+        assert!(verify_preparation(&bytes, &bytes, &transaction, false).is_ok());
+        assert!(verify_preparation(&bytes, b"", &transaction, false).is_err());
         let mut changed = stage(&transaction);
         changed.root_device_id = "789".into();
         assert!(
-            check_prepare_observation(&bytes, &canonical(&changed).unwrap(), &transaction).is_err()
+            verify_preparation(&bytes, &canonical(&changed).unwrap(), &transaction, false).is_err()
         );
         assert!(check_prepare_output(&bytes, &"2".repeat(64)).is_err());
         let mut different = stage(&transaction);
@@ -3795,51 +3534,6 @@ mod tests {
             let mut changed = stage(&transaction);
             mutate(&mut changed);
             assert!(Stage::parse(&canonical(&changed).unwrap(), &transaction).is_err());
-        }
-    }
-    #[test]
-    fn open_metadata_uses_qnx_mode_and_length_not_a_guessed_device_id() {
-        let mut sent = Vec::new();
-        let input =
-            b"o:3:8180:4:\"/var/a\"\r\n<qconn-file> o:4:4:0\r\nDATA<qconn-file> o\r\n<qconn-file> ";
-        let mut wire = Qconn::new(Cursor::new(input), &mut sent);
-        assert_eq!(read_file(&mut wire, "/var/a", 4).unwrap(), b"DATA");
-        assert_eq!(sent, b"o:\"/var/a\":1000:0\nr:3:0:4\nc:3\n");
-        let mut sent = Vec::new();
-        let mut wire = Qconn::new(
-            Cursor::new(b"o:3:81ff:4:\"/var/a\"\r\n<qconn-file> o\r\n<qconn-file> "),
-            &mut sent,
-        );
-        assert!(read_file(&mut wire, "/var/a", 4).is_err());
-        assert_eq!(sent, b"o:\"/var/a\":1000:0\nc:3\n");
-    }
-    #[test]
-    fn boot_identity_requires_the_protected_qnx_shared_memory_type() {
-        let path = "/dev/shmem/voboost-supervisor-boot";
-        let token = "a".repeat(64);
-        let input = format!(
-            "o:3:5180:41:\"{path}\"\r\n<qconn-file> o:41:41:0\r\n{token}\n<qconn-file> o\r\n<qconn-file> "
-        );
-        let mut wire = Qconn::new(Cursor::new(input.as_bytes()), Vec::new());
-        let observed = read_protected(&mut wire, path, 65, 0o050000).unwrap();
-        assert_eq!(boot_token(&observed), Some(token.as_str()));
-        for mode in ["8180", "51ff"] {
-            let input = format!("o:3:{mode}:41:\"{path}\"\r\n<qconn-file> o\r\n<qconn-file> ");
-            let mut wire = Qconn::new(Cursor::new(input.as_bytes()), Vec::new());
-            assert!(read_protected(&mut wire, path, 65, 0o050000).is_err());
-        }
-    }
-    #[test]
-    fn exclusive_upload_sets_root_protection_and_requires_exact_readback() {
-        for observed in ["DATA", "FAIL"] {
-            let input = format!("o:3:81c0:0:\"/tmp/a\"\r\n<qconn-file> o\r\n<qconn-file> o\r\n<qconn-file> o:4:4\r\n<qconn-file> o\r\n<qconn-file> o:4:81c0:4:\"/tmp/a\"\r\n<qconn-file> o:4:4:0\r\n{observed}<qconn-file> o\r\n<qconn-file> ");
-            let mut sent = Vec::new();
-            let mut wire = Qconn::new(Cursor::new(input), &mut sent);
-            assert_eq!(
-                upload_file(&mut wire, "/tmp/a", b"DATA", 0o700).is_ok(),
-                observed == "DATA"
-            );
-            assert_eq!(sent, b"o:\"/tmp/a\":1501:1c0\nu:3:0:0\na:3:1c0\nw:3:0:4:0\nDATAc:3\no:\"/tmp/a\":1000:0\nr:4:0:4\nc:4\n");
         }
     }
 }

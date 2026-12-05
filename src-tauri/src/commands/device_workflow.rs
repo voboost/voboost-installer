@@ -96,8 +96,8 @@ struct UninstallAbsenceObservation {
     checks: Vec<AbsenceCheck>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct UninstallReceipt {
     pub(crate) transaction_id: String,
     pub(crate) boot_id: String,
@@ -236,6 +236,12 @@ pub(crate) fn host_action(report: &DeviceReport) -> Result<HostAction, String> {
         DeviceOutcome::Complete if report.operation == DeviceOperation::Uninstall => {
             Err("device-local uninstall completion is forbidden".to_string())
         }
+        DeviceOutcome::Complete
+            if report.operation == DeviceOperation::Update
+                && report.phase == "update-product-rolled-back" =>
+        {
+            Err("update operation rolled back".into())
+        }
         DeviceOutcome::Complete => Ok(HostAction::Complete),
         DeviceOutcome::Failed => Err(report
             .error
@@ -243,6 +249,16 @@ pub(crate) fn host_action(report: &DeviceReport) -> Result<HostAction, String> {
             .map(|error| error.code.clone())
             .unwrap_or_else(|| "device-operation-failed".to_string())),
     }
+}
+
+fn host_reboot_relay(report: &DeviceReport, device_owns_removal: bool) -> bool {
+    !device_owns_removal
+        && report.outcome == DeviceOutcome::RebootRequired
+        && match report.operation {
+            DeviceOperation::Install => report.phase == "install-reboot-first",
+            DeviceOperation::Restore => true,
+            DeviceOperation::Update | DeviceOperation::Uninstall => false,
+        }
 }
 
 /// Continuity guard for canonical stdout. This is transient observer state,
@@ -443,6 +459,43 @@ const ABSENCE_CHECKS: [&str; 10] = [
     "policy",
 ];
 
+#[cfg(any(test, feature = "emulator-driver"))]
+pub(crate) fn parse_normal_uninstall_receipt(bytes: &[u8]) -> Result<UninstallReceipt, String> {
+    if bytes.is_empty() || bytes.len() > 4096 {
+        return Err("normal uninstall receipt byte envelope is invalid".into());
+    }
+    let receipt: UninstallReceipt = serde_json::from_slice(bytes)
+        .map_err(|_| "selected installer did not publish a normal removal receipt")?;
+    if !is_transaction_id(&receipt.transaction_id)
+        || !is_boot_id(&receipt.boot_id)
+        || receipt.checks.iter().map(String::as_str).ne(ABSENCE_CHECKS)
+    {
+        return Err("normal uninstall receipt did not prove complete removal".into());
+    }
+    require_canonical(bytes, &receipt)?;
+    Ok(receipt)
+}
+
+#[cfg(test)]
+#[test]
+fn normal_uninstall_receipt_requires_all_checks_and_a_transaction() {
+    let transaction = "a".repeat(64);
+    let boot = "12345678-1234-1234-1234-123456789abc";
+    let body = format!(
+        "{{\"transactionId\":\"{transaction}\",\"bootId\":\"{boot}\",\"checks\":{}}}\n",
+        serde_json::to_string(&ABSENCE_CHECKS).unwrap(),
+    );
+    let receipt = parse_normal_uninstall_receipt(body.as_bytes()).unwrap();
+    assert_eq!(receipt.transaction_id, transaction);
+    assert!(parse_normal_uninstall_receipt(body.trim_end().as_bytes()).is_err());
+    assert!(parse_normal_uninstall_receipt(body.replace(",\"policy\"", "").as_bytes()).is_err());
+    let emergency = body.replace(
+        &format!("\"transactionId\":\"{transaction}\""),
+        "\"state\":\"emergency-removed\"",
+    );
+    assert!(parse_normal_uninstall_receipt(emergency.as_bytes()).is_err());
+}
+
 fn parse_uninstall_absence(bytes: &[u8]) -> Result<UninstallAbsenceObservation, String> {
     if bytes.is_empty() || bytes.len() > 4096 || bytes.last() != Some(&b'\n') {
         return Err("uninstall absence observation byte envelope is invalid".to_string());
@@ -476,7 +529,7 @@ fn absence_decision(observation: &UninstallAbsenceObservation) -> AbsenceDecisio
     }
     AbsenceDecision::Failed(format!(
         "external uninstall absence predicate failed: {}",
-        failed.into_iter().collect::<Vec<_>>().join(",")
+        failed.join(",")
     ))
 }
 
@@ -522,7 +575,7 @@ pub(crate) fn verify_completed_install(
     verify_installed_apk(report, apk.0, apk.1)
 }
 
-pub(crate) async fn enforce_completed_install(
+pub(crate) async fn verify_completed_install_policy(
     app: &AppHandle,
     serial: &DeviceSerial,
     start: &DeviceWorkflowStart,
@@ -531,13 +584,12 @@ pub(crate) async fn enforce_completed_install(
         return Err("completed install requires an existing operation".into());
     };
     run_preparation_required(
-        app,
-        serial,
+        app, serial,
         &Preparation::correlated(Context::Completion, None, Some(report)),
-        AdbOperation::EnforceSelinux,
+        AdbOperation::VerifyEnforcing,
     )
-    .await?;
-    Ok(())
+        .await
+        .map_err(|error| format!("The installed head unit did not confirm SELinux Enforcing: {error}"))
 }
 
 /// Proves that the completed install transaction contains exactly the
@@ -776,6 +828,30 @@ pub(crate) async fn apply_existing_product(
         verify_installed_product_content(app, serial, product).await?;
         return Ok(transaction.into());
     }
+    if !reapply {
+        crate::device_core::validate_update_admission(
+            installed.stdout.as_bytes(),
+            product.release_identity(),
+        )?;
+    }
+    let installed_manifest = adb::execute_binary_operation(
+        app.clone(),
+        AdbOperation::ReadUpdateManifest,
+        serial.clone(),
+        crate::device_core::UPDATE_MANIFEST_LIMIT,
+    )
+    .await
+    .map_err(|error| format!("Could not read the installed update manifest: {error}"))?;
+    if !installed_manifest.success {
+        return Err("Could not read the signed installed manifest. Reconnect the head unit or check device status.".into());
+    }
+    crate::device_core::verify_offline_update_plan(
+        &installed_manifest.stdout,
+        &expected_manifest,
+        product.verified().manifest_bytes(),
+        product.verified().public_key(),
+        reapply,
+    )?;
     let expected_transaction = transaction.to_string();
     let preparation = Preparation::staging(transaction, &requested_manifest);
     prepare_write_access(app, serial, &preparation).await?;
@@ -937,6 +1013,10 @@ pub(crate) async fn stage_product_with_acceptance(
     if !is_transaction_id(transaction) {
         return Err("install transaction id is invalid".to_string());
     }
+    let cluster = cluster_install_selected(app, serial, product).await?;
+    if cluster && !cfg!(target_os = "macos") {
+        return Err("Cluster install provisioning requires macOS system LibreSSL".into());
+    }
     logger::milestone(crate::progress::Milestone::Prepare);
     logger::log("DEBUG", "staging: preparing write access");
     let preparation = Preparation::staging(transaction, &product.manifest_sha256()?);
@@ -955,7 +1035,7 @@ pub(crate) async fn stage_product_with_acceptance(
         )
         .await?;
         logger::milestone(crate::progress::Milestone::Transfer);
-        let plan = product_stage_plan(product.names()?)?;
+        let mut plan = product_stage_plan(product.names()?)?;
         logger::log(
             "DEBUG",
             &format!(
@@ -1068,6 +1148,11 @@ pub(crate) async fn stage_product_with_acceptance(
                 },
             )
             .await?;
+        }
+        if cluster {
+            stage_cluster_install(app, serial, transaction, &descriptor.manifest_sha256).await?;
+            plan.sealed_inventory.push(voboost_contract_core::qnx_pairing::INSTALL_SETUP_FILE.into());
+            plan.sealed_inventory.sort();
         }
         let (bootstrap_size, bootstrap_sha256) = product.identity("voboost-install")?;
         logger::log("DEBUG", "staging: recovering the install bootstrap");
@@ -1801,8 +1886,8 @@ async fn uninstall_with_policy(
             Ok(outcome) => outcome,
             Err(reason) if reason.starts_with(crate::device_core::ADMISSION_OBSERVATION_REJECTED) => return Err(reason),
             Err(reason) => removal_fallback(policy, &reason, || async {
-                stop_failed_removal_writers(app, serial, removal_transaction.as_deref()
-                    .ok_or("Recovery has no correlated uninstall transaction; authority retained")?).await?;
+                let transaction = removal_transaction.as_deref()
+                    .ok_or("Recovery has no correlated uninstall transaction; authority retained")?;
                 if cluster_provisioned {
                     if !continue_cluster_uninstall(app, serial).await? {
                         return Err("Cluster removal completion unproved; pairing and recovery authority retained".into());
@@ -1810,10 +1895,27 @@ async fn uninstall_with_policy(
                 } else {
                     host_pairing.require_no_retained_pairing()?;
                 }
+                stop_failed_removal_writers(app, serial, transaction).await?;
                 emergency_uninstall(app, serial).await
             }).await?,
         };
-        if matches!(outcome, UninstallOutcome::Partial(_)) {
+        if let UninstallOutcome::Partial(partial) = &outcome {
+            if matches!(policy, Removal::Recovery) && cluster_provisioned && host_pairing.retained() {
+                if let UninstallOutcome::AndroidClean(android) = partial.android.as_ref() {
+                    logger::log("INFO", "Android removal verified; continuing the retained Cluster removal");
+                    match finish_retained_cluster_removal(app, serial, android).await {
+                        Ok(completed) => {
+                            return host_pairing
+                                .finish(completed)
+                                .map(|outcome| (outcome, CleanInstallQnx::Verified));
+                        }
+                        Err(reason) => logger::log(
+                            "INFO",
+                            &format!("Cluster removal still pending: {reason}"),
+                        ),
+                    }
+                }
+            }
             return host_pairing
                 .preserve(outcome)
                 .map(|outcome| (outcome, CleanInstallQnx::Pending));
@@ -2132,54 +2234,94 @@ where
 async fn verify_stock_cluster(app: &AppHandle, serial: &DeviceSerial) -> Result<(), String> {
     #[cfg(all(target_os = "macos", voboost_native_adb))]
     {
-        use crate::cluster_bootstrap::{self, StockObservation};
-        use std::sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        };
-
-        let keys = app
-            .path()
-            .home_dir()
-            .map_err(|_| "cannot resolve native ADB keys")?
-            .join(".android");
-        let app_data = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "cannot resolve protected Cluster state")?;
-        let supervision = super::device_lock::retain_serial_supervision(serial.as_str());
-        let serial = serial.clone();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        struct Cancellation(Arc<AtomicBool>);
-        impl Drop for Cancellation {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
-        }
-        let _cancellation = Cancellation(Arc::clone(&cancelled));
-        let observed = tokio::task::spawn_blocking(move || {
-            let _supervision = supervision;
-            let product = PackagedProduct::open_current()?;
-            let mut transport = cluster_bootstrap::NativeTransport::new(&keys, &serial, cancelled);
-            cluster_bootstrap::observe_stock(product.verified(), &mut transport, &app_data, &serial)
-        })
-        .await
-        .map_err(|_| "QNX stock observation worker failed")??;
-        match observed {
-            StockObservation::Absent => Ok(()),
-            StockObservation::Present(object) => Err(format!(
-                "QNX still contains Voboost state ({object}); signed restoration authority required"
-            )),
-            StockObservation::Unknown(object) => {
-                Err(format!("QNX stock observation could not verify {object}"))
-            }
-        }
+        let observed =
+            with_stock_cluster_observer(app, serial, |mut transport, app_data, serial| {
+                let product = PackagedProduct::open_current()?;
+                transport.wait_for_network()?;
+                crate::cluster_bootstrap::observe_stock(
+                    product.verified(),
+                    &mut transport,
+                    app_data,
+                    serial,
+                )
+            })
+            .await?;
+        require_stock_cluster(observed)
     }
     #[cfg(not(all(target_os = "macos", voboost_native_adb)))]
     {
         let _ = (app, serial);
         Err("QNX stock observation requires the native macOS installer transport".into())
     }
+}
+
+#[cfg(all(target_os = "macos", voboost_native_adb))]
+pub(crate) fn require_stock_cluster(
+    observed: crate::cluster_bootstrap::StockObservation,
+) -> Result<(), String> {
+    use crate::cluster_bootstrap::StockObservation;
+    match observed {
+        StockObservation::Absent => Ok(()),
+        StockObservation::Present(object) => Err(format!(
+            "QNX still contains Voboost state ({object}); signed restoration authority required"
+        )),
+        StockObservation::Unknown(object) => {
+            Err(format!("QNX stock observation could not verify {object}"))
+        }
+    }
+}
+
+#[cfg(all(feature = "emulator-driver", target_os = "macos", voboost_native_adb))]
+pub(crate) fn require_qnx_stock_unpaired(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+) -> Result<(), String> {
+    UninstallHostPairing::capture(app, serial)?.require_no_retained_pairing()
+}
+
+#[cfg(all(target_os = "macos", voboost_native_adb))]
+pub(crate) async fn with_stock_cluster_observer<T: Send + 'static>(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    observe: impl FnOnce(
+            crate::cluster_bootstrap::NativeTransport,
+            &std::path::Path,
+            &DeviceSerial,
+        ) -> Result<T, String>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let keys = app
+        .path()
+        .home_dir()
+        .map_err(|_| "cannot resolve native ADB keys")?
+        .join(".android");
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "cannot resolve protected Cluster state")?;
+    let supervision = super::device_lock::retain_serial_supervision(serial.as_str());
+    let serial = serial.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    struct Cancellation(Arc<AtomicBool>);
+    impl Drop for Cancellation {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let _cancellation = Cancellation(Arc::clone(&cancelled));
+    tokio::task::spawn_blocking(move || {
+        let _supervision = supervision;
+        let transport = crate::cluster_bootstrap::NativeTransport::new(&keys, &serial, cancelled);
+        observe(transport, &app_data, &serial)
+    })
+    .await
+    .map_err(|_| "QNX stock observation worker failed")?
 }
 
 async fn cluster_applicability(app: &AppHandle, serial: &DeviceSerial) -> Result<bool, String> {
@@ -2690,27 +2832,56 @@ async fn retry_absent_policy_with_stock_boot(
     .await
     {
         Ok(value) if value.success => value,
-        _ => return Ok(None),
+        Ok(value) => {
+            logger::log(
+                "DEBUG",
+                &format!(
+                    "Android absence preflight could not inspect the installed state (exit {:?}, stdout bytes {}, stderr bytes {})",
+                    value.exit_code,
+                    value.stdout.len(),
+                    value.stderr.len()
+                ),
+            );
+            return Ok(None);
+        }
+        Err(error) => {
+            logger::log(
+                "DEBUG",
+                &format!(
+                    "Android absence preflight transport failed: {}",
+                    bounded_admission_text(&error)
+                ),
+            );
+            return Ok(None);
+        }
     };
-    if !matches!(
-        crate::device_core::installed_state(
-            installed.stdout.as_bytes(),
-            env!("VOBOOST_PRODUCT_VERSION"),
-            None
-        ),
-        Ok(crate::device_core::InstalledState::Absent { .. })
+    match crate::device_core::installed_state(
+        installed.stdout.as_bytes(),
+        env!("VOBOOST_PRODUCT_VERSION"),
+        None,
     ) {
-        return Ok(None);
+        Ok(crate::device_core::InstalledState::Absent { .. }) => {}
+        Ok(_) => return Ok(None),
+        Err(error) => {
+            logger::log(
+                "DEBUG",
+                &format!("Android absence preflight rejected installed inspection: {error}"),
+            );
+            return Ok(None);
+        }
     }
     let observation =
         read_only_operation_bounded(app, serial, AdbOperation::ObserveUninstallAbsence, None)
             .await
             .map_err(ObservationFailure::message)?;
     let first = parse_uninstall_absence(observation.stdout.as_bytes())?;
-    if let AbsenceDecision::Complete = absence_decision(&first) {
-        return Ok(Some(UninstallOutcome::AlreadyAbsent(
-            UninstallAlreadyAbsent::new(first.boot_id),
-        )));
+    match absence_decision(&first) {
+        AbsenceDecision::Complete => {
+            return Ok(Some(UninstallOutcome::AlreadyAbsent(
+                UninstallAlreadyAbsent::new(first.boot_id),
+            )));
+        }
+        AbsenceDecision::Failed(reason) => logger::log("DEBUG", &reason),
     }
     if first
         .checks
@@ -2824,6 +2995,23 @@ async fn retry_absent_policy_with_stock_boot(
         }
         AbsenceDecision::Failed(error) => Err(error),
     }
+}
+
+async fn finish_retained_cluster_removal(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    android: &UninstallAndroidClean,
+) -> Result<UninstallOutcome, String> {
+    if !continue_cluster_uninstall(app, serial).await? {
+        return Err("signed QNX removal confirmation is not available".into());
+    }
+    let completion = read_recovery_completion(app, serial)
+        .await?
+        .ok_or("completed QNX recovery is no longer available")?;
+    if !completion.matches_android_cleanup(&android.transaction_id, &android.boot_id) {
+        return Err("retained Cluster completion belongs to another Android removal".into());
+    }
+    emergency_uninstall_with_cluster(app, serial, Some(completion)).await
 }
 
 async fn read_recovery_completion(
@@ -3132,6 +3320,20 @@ fn classify_foreign_observed_operation(
     }
 }
 
+fn observation_precedes_admission(
+    requested: DeviceOperation,
+    observation: &DeviceWorkflowStart,
+) -> bool {
+    requested == DeviceOperation::Uninstall
+        && match observation {
+            DeviceWorkflowStart::New => true,
+            DeviceWorkflowStart::Existing(report) => {
+                report.operation != requested && report.outcome == DeviceOutcome::Complete
+            }
+            DeviceWorkflowStart::UninstallAdmitted { .. } => false,
+        }
+}
+
 async fn capture_uninstall_boot_policy(
     app: &AppHandle,
     serial: &DeviceSerial,
@@ -3304,12 +3506,10 @@ async fn run_device_workflow_inner(
                         read_install_progress(app, serial, &mut progress, &report.transaction_id)
                             .await;
                         run_preparation_required(
-                            app,
-                            serial,
+                            app, serial,
                             &Preparation::correlated(Context::Completion, None, Some(&report)),
-                            AdbOperation::EnforceSelinux,
-                        )
-                        .await?;
+                            AdbOperation::VerifyEnforcing,
+                        ).await?;
                     }
                     return Ok(DeviceWorkflowResult::Device(report));
                 }
@@ -3384,14 +3584,16 @@ async fn run_device_workflow_inner(
                     *qnx_verified = true;
                 }
             }
-            match parse_operation_inspection(result.stdout.as_bytes())? {
-                DeviceWorkflowStart::New
-                    if operation == DeviceOperation::Uninstall
-                        && observer.observer.transaction_id().is_none()
-                        && requested_authority.is_some() =>
-                {
-                    let authority = requested_authority.as_ref().expect("guarded authority");
+            let inspection = parse_operation_inspection(result.stdout.as_bytes())?;
+            if let Some(authority) = requested_authority.as_ref().filter(|_| {
+                observer.observer.transaction_id().is_none()
+                    && observation_precedes_admission(operation, &inspection)
+            }) {
+                let admission =
                     inspect_uninstall_preparation_failure(app, serial, authority, budget).await?;
+                if matches!(&inspection, DeviceWorkflowStart::New)
+                    || admission == UninstallAdmissionObservation::Removed
+                {
                     return complete_uninstall_externally(
                         app,
                         serial,
@@ -3403,6 +3605,8 @@ async fn run_device_workflow_inner(
                     .map(UninstallOutcome::Receipt)
                     .map(DeviceWorkflowResult::Uninstall);
                 }
+            }
+            match inspection {
                 DeviceWorkflowStart::New
                     if operation == DeviceOperation::Uninstall
                         && observer.observer.transaction_id().is_some() =>
@@ -3550,12 +3754,10 @@ async fn run_device_workflow_inner(
                 HostAction::Complete => {
                     if operation == DeviceOperation::Install {
                         run_preparation_required(
-                            app,
-                            serial,
+                            app, serial,
                             &Preparation::correlated(Context::Completion, None, Some(&report)),
-                            AdbOperation::EnforceSelinux,
-                        )
-                        .await?;
+                            AdbOperation::VerifyEnforcing,
+                        ).await?;
                     }
                     return Ok(DeviceWorkflowResult::Device(Box::new(report)));
                 }
@@ -3605,11 +3807,10 @@ async fn run_device_workflow_inner(
                     // precompiled_sepolicy: su denied, adbd and shell
                     // allowed). The host-side adb reboot travels the adbd
                     // path and is permitted there, so issue it once per
-                    // published statusSequence; a device that already
-                    // rebooted itself simply fails this call while going
-                    // down.
+                    // published statusSequence. Subsequent install restarts
+                    // belong to init under the installed policy.
                     if matches!(action, HostAction::ReconnectThenObserve)
-                        && !device_owns_removal
+                        && host_reboot_relay(&report, device_owns_removal)
                         && host_reboot_sequence != Some(report.status_sequence)
                     {
                         if operation == DeviceOperation::Install {
@@ -3676,8 +3877,7 @@ async fn run_device_workflow_inner(
                 }
                 command = AdbOperation::StartInstalledInstall;
                 prepare_connection_bounded(app, serial, Some(&preparation)).await?;
-                run_preparation_required(app, serial, &preparation, AdbOperation::EnforceSelinux)
-                    .await?;
+                run_preparation_required(app, serial, &preparation, AdbOperation::VerifyEnforcing).await?;
             }
         } else {
             prepare_connection_bounded(app, serial, None).await?;
@@ -3903,7 +4103,7 @@ async fn prepare_connection_bounded(
         }
     }
     Err(format!(
-        "selected-device reconnect deadline expired: {last_reason}"
+        "The selected head unit did not reconnect. Reconnect its USB cable and rerun the same command to resume: {last_reason}"
     ))
 }
 
@@ -4859,10 +5059,10 @@ mod tests {
         assert!(device_route.contains("removal_fallback(policy, &reason"));
         assert!(
             device_route
-                .find("stop_failed_removal_writers(app, serial")
+                .find("continue_cluster_uninstall(app, serial)")
                 .unwrap()
                 < device_route
-                    .find("continue_cluster_uninstall(app, serial)")
+                    .find("stop_failed_removal_writers(app, serial")
                     .unwrap()
         );
     }
@@ -5676,6 +5876,86 @@ mod tests {
         }
     }
 
+    // A terminal rollback is valid device history but fails the requested update,
+    // whether it is observed live or is already present when the client reconnects.
+    #[test]
+    fn desktop_update_reports_retained_and_live_rollback_as_failure() {
+        let rollback = DeviceReport {
+            schema_version: 1,
+            operation: DeviceOperation::Update,
+            transaction_id: "91".repeat(32),
+            journal: format!("recovery/{}/product-proposal.json", "91".repeat(32)),
+            phase: "update-product-rolled-back".into(),
+            outcome: DeviceOutcome::Complete,
+            reboot_count: 0,
+            boot_id: BOOT.into(),
+            status_sequence: 78,
+            journal_sha256: "92".repeat(32),
+            error: None,
+            installed_apk: None,
+        };
+        let bytes = report_bytes(&rollback).unwrap();
+        assert_eq!(parse_device_report(&bytes).unwrap(), rollback);
+        let running = DeviceReport {
+            phase: "update-product-generation-switched".into(),
+            outcome: DeviceOutcome::Running,
+            status_sequence: device_status_sequence(
+                DeviceOperation::Update,
+                "update-product-generation-switched",
+                DeviceOutcome::Running,
+            )
+            .unwrap(),
+            ..rollback
+        };
+        for retained in [true, false] {
+            let mut observer = DeviceWorkflowObserver::new(DeviceOperation::Update);
+            if !retained {
+                let (_, action) = observer.observe(&report_bytes(&running).unwrap()).unwrap();
+                assert_eq!(action, HostAction::ObserveAgain);
+            }
+            assert_eq!(
+                observer.observe(&bytes),
+                Err("update operation rolled back".into())
+            );
+        }
+    }
+
+    // The device stops injection and owns update reboot dispatch. A client
+    // observing the first or rollback request must wait for the next boot.
+    #[test]
+    fn desktop_update_waits_for_device_owned_reboot() {
+        for (phase, reboot_count) in [
+            ("update-product-native-reboot-required", 0),
+            ("update-product-system-reboot-required", 0),
+            ("update-product-late-rollback-reboot-required", 1),
+        ] {
+            let report = DeviceReport {
+                schema_version: 1,
+                operation: DeviceOperation::Update,
+                transaction_id: "91".repeat(32),
+                journal: format!("recovery/{}/product-proposal.json", "91".repeat(32)),
+                phase: phase.into(),
+                outcome: DeviceOutcome::RebootRequired,
+                reboot_count,
+                boot_id: BOOT.into(),
+                status_sequence: device_status_sequence(
+                    DeviceOperation::Update,
+                    phase,
+                    DeviceOutcome::RebootRequired,
+                )
+                .unwrap(),
+                journal_sha256: "92".repeat(32),
+                error: None,
+                installed_apk: None,
+            };
+            let (report, action) = DeviceWorkflowObserver::new(DeviceOperation::Update)
+                .observe(&report_bytes(&report).unwrap())
+                .unwrap();
+            assert_eq!(action, HostAction::ReconnectThenObserve, "{phase}");
+            assert!(!host_reboot_relay(&report, false), "{phase}");
+        }
+    }
+
     #[test]
     fn completed_update_and_prior_boot_restore_admit_new_device_work() {
         let report =
@@ -6357,6 +6637,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_install_reboot_can_be_relayed_by_desktop() {
+        let raw = include_bytes!("../../tests/fixtures/wire/operation-install-complete.json");
+        let mut report = parse_device_report(raw).unwrap();
+        report.outcome = DeviceOutcome::RebootRequired;
+        report.phase = "install-reboot-first".into();
+        assert!(host_reboot_relay(&report, false));
+        report.phase = "install-reboot-second".into();
+        assert_eq!(host_action(&report), Ok(HostAction::ReconnectThenObserve));
+        assert!(!host_reboot_relay(&report, false));
+        report.phase = "install-reboot-first".into();
+        report.outcome = DeviceOutcome::Running;
+        assert!(!host_reboot_relay(&report, false));
+    }
+
+    #[test]
     fn device_local_uninstall_complete_is_rejected() {
         let report = DeviceReport {
             schema_version: 1,
@@ -6417,15 +6712,17 @@ mod tests {
         assert_eq!(absence_decision(&observation), AbsenceDecision::Complete);
         assert_eq!(observation.checks.len(), ABSENCE_CHECKS.len());
 
-        let root = parse_uninstall_absence(&absence_bytes(
+        let incomplete = parse_uninstall_absence(&absence_bytes(
             "01234567-89ab-cdef-0123-456789abcdef",
-            &["root"],
+            &["processes", "policy"],
         ))
         .unwrap();
-        assert!(matches!(
-            absence_decision(&root),
-            AbsenceDecision::Failed(_)
-        ));
+        assert_eq!(
+            absence_decision(&incomplete),
+            AbsenceDecision::Failed(
+                "external uninstall absence predicate failed: processes,policy".into()
+            )
+        );
     }
 
     #[test]
@@ -6473,6 +6770,30 @@ mod tests {
             error: None,
             installed_apk: None,
         }
+    }
+
+    #[test]
+    fn uninstall_checks_admission_while_the_completed_install_report_is_retained() {
+        let install_complete = foreign_report(DeviceOperation::Install, DeviceOutcome::Complete);
+        let retained = DeviceWorkflowStart::Existing(Box::new(install_complete));
+        assert!(observation_precedes_admission(DeviceOperation::Uninstall, &retained));
+        assert!(!observation_precedes_admission(DeviceOperation::Install, &retained));
+
+        let uninstalled = foreign_report(DeviceOperation::Uninstall, DeviceOutcome::Complete);
+        assert!(!observation_precedes_admission(
+            DeviceOperation::Uninstall,
+            &DeviceWorkflowStart::Existing(Box::new(uninstalled)),
+        ));
+
+        let install_running = foreign_report(DeviceOperation::Install, DeviceOutcome::Running);
+        assert!(!observation_precedes_admission(
+            DeviceOperation::Uninstall,
+            &DeviceWorkflowStart::Existing(Box::new(install_running)),
+        ));
+        assert!(observation_precedes_admission(
+            DeviceOperation::Uninstall,
+            &DeviceWorkflowStart::New,
+        ));
     }
 
     #[test]
@@ -6605,168 +6926,684 @@ mod tests {
 }
 
 fn cluster_pairing_profile(powertrain: Option<String>) -> crate::cluster_pairing::PairingProfile {
-    crate::cluster_pairing::PairingProfile {
-        root: "/var/voboost".into(),
-        expected_executable: "/usr/bin/gauge".into(),
-        // Populated only from protected native Stage observations at first pairing.
-        expected_build_ids: Vec::new(),
-        profile: crate::cluster_pairing::Applicability {
-            chip: Some("8155".into()),
-            vehicle: Some("free".into()),
-            powertrain,
-            market: Some("china".into()),
-            qnx_version: None,
-        },
-        host: "172.16.100.22".into(),
-        port: 4433,
-        listen_address: "172.16.100.22".into(),
-    }
+    crate::cluster_pairing::PairingProfile::free_a9(powertrain)
 }
 
-/// Completes the separate Cluster bootstrap after Android content is verified.
-/// Candidate OEM facts select this path; the signed native helper proves exact603.
-pub(crate) async fn install_cluster(
+async fn cluster_install_selected(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    product: &PackagedProduct,
+) -> Result<bool, String> {
+    if !product.verified().manifest.artifacts.iter()
+        .any(|entry| entry.role == crate::product_core::ArtifactRole::QnxDaemon)
+    {
+        return Ok(false);
+    }
+    let candidate = super::device_compatibility::inspect_device_compatibility(
+        app.clone(), serial.as_str().to_string(),
+    ).await?;
+    candidate.cluster_applicability()
+}
+
+#[cfg(target_os = "macos")]
+async fn stage_cluster_install(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    transaction: &str,
+    manifest: &str,
+) -> Result<(), String> {
+    let temporary = app.path().app_data_dir()
+        .map_err(|_| "cannot resolve protected Cluster staging")?
+        .join("cluster-install-staging");
+    private_cluster_directory(&temporary)?;
+    let transaction_to_prepare = transaction.to_owned();
+    let manifest = manifest.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || {
+        crate::cluster_pairing::install_setup(&temporary, &transaction_to_prepare, &manifest)
+    }).await.map_err(|_| "Cluster setup generation failed")??;
+    adb::stage_cluster_install(app, serial, transaction, bytes).await
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn stage_cluster_install(
+    _app: &AppHandle,
+    _serial: &DeviceSerial,
+    _transaction: &str,
+    _manifest: &str,
+) -> Result<(), String> {
+    Err("Cluster install provisioning requires macOS system LibreSSL".into())
+}
+
+/// The head unit owns the immutable install after admission. The desktop only
+/// observes the protected completion and the current authenticated QNX status.
+pub(crate) async fn wait_for_cluster_install(
     app: &AppHandle,
     serial: &DeviceSerial,
     product: &PackagedProduct,
 ) -> Result<(), String> {
-    if !product
-        .verified()
-        .manifest
-        .artifacts
-        .iter()
-        .any(|entry| entry.role == crate::product_core::ArtifactRole::QnxDaemon)
-    {
+    if !cluster_install_selected(app, serial, product).await? {
         return Ok(());
     }
-    let candidate = super::device_compatibility::inspect_device_compatibility(
-        app.clone(),
-        serial.as_str().to_string(),
-    )
-    .await?;
-    if !candidate.free_a9_cn_cluster_candidate() {
-        logger::log(
-            "INFO",
-            "Cluster bootstrap was not selected for the observed OEM profile",
-        );
-        return Ok(());
-    }
-    #[cfg(all(target_os = "macos", voboost_native_adb))]
-    {
-        use std::sync::{
-            atomic::{AtomicBool, Ordering},
-            Arc,
-        };
-        let app_data = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "cannot resolve protected Cluster state")?;
-        let pairing_parent = app_data.join("cluster-pairing");
-        private_cluster_directory(&pairing_parent)?;
-        let pairing_directory =
-            pairing_parent.join(hex::encode(Sha256::digest(serial.as_str().as_bytes())));
-        let recovery = match std::fs::symlink_metadata(&pairing_directory) {
-            Ok(_) => {
-                let result = adb::execute_operation(
-                    app.clone(),
-                    AdbOperation::ClusterUninstallExport,
-                    Some(serial.clone()),
-                )
-                .await?;
-                if !result.success {
-                    return Err("retained Cluster recovery authority unavailable".into());
-                }
-                let (_, identity) = crate::cluster_pairing::resume_with_identity(
-                    &read_cluster_pairing_profile(app, serial).await?,
-                    &pairing_directory,
-                )?;
-                Some(crate::cluster_uninstall::Export::parse_before_admission(
-                    result.stdout.as_bytes(),
-                    &identity,
-                )?)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err("cannot inspect retained Cluster pairing".into()),
-        };
-        let keys = app
-            .path()
-            .home_dir()
-            .map_err(|_| "cannot resolve native ADB keys")?
-            .join(".android");
-        let profile = read_cluster_pairing_profile(app, serial).await?;
-        let expected_manifest = product.manifest_sha256()?;
-        let provision_serial = serial.clone();
-        let serial = serial.clone();
-        let ready_serial = serial.clone();
-        let app_for_worker = app.clone();
-        let provision_app = app.clone();
-        let runtime = tokio::runtime::Handle::current();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        struct Cancellation(Arc<AtomicBool>);
-        impl Drop for Cancellation {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
+    let budget = crate::device_core::WaitBudget::new();
+    logger::log(
+        "INFO",
+        "Waiting for the head unit to finish setting up the instrument cluster",
+    );
+    let mut status = ClusterInstallStatus::Disconnected;
+    while let Some(remaining) = budget.remaining() {
+        status = inspect_cluster_install(app, serial, product, remaining).await?;
+        if status == ClusterInstallStatus::Ready {
+            logger::log("INFO", "Instrument cluster installation confirmed");
+            return Ok(());
         }
-        let _cancellation = Cancellation(Arc::clone(&cancelled));
-        let result = tokio::task::spawn_blocking(
-            move || -> Result<crate::cluster_bootstrap::BootstrapResult, String> {
-                let product = PackagedProduct::open_current()?;
-                if product.manifest_sha256()? != expected_manifest {
-                    return Err("verified product changed before Cluster bootstrap".into());
-                }
-                // Product policy endpoint, not an inferred OEM service: pinned mTLS on 4433.
-
-                #[cfg(voboost_native_adb)]
-                {
-                    let _ = app_for_worker;
-                    let mut transport =
-                        crate::cluster_bootstrap::NativeTransport::new(&keys, &serial, cancelled);
-                    let installed = crate::cluster_bootstrap::install(
-                        product.verified(),
-                        &mut transport,
-                        &profile,
-                        &pairing_directory,
-                        recovery.as_ref(),
-                        |pairing| {
-                            runtime.block_on(provision_android_cluster(
-                                &provision_app,
-                                &provision_serial,
-                                pairing,
-                            ))
-                        },
-                    )?;
-                    crate::cluster_bootstrap::activate_after_install(
-                        &mut transport,
-                        &installed.pair_id,
-                    )?;
-                    Ok(installed)
-                }
-            },
-        )
-        .await
-        .map_err(|_| "Cluster bootstrap worker failed")??;
-        wait_for_cluster_android(app, &ready_serial).await?;
-        super::cli_runner::wait_until_ready(app, &ready_serial, Some(product.release_identity()))
-            .await?;
-        verify_installed_product_content(app, &ready_serial, product).await?;
-        logger::log(
-            "DEBUG",
-            &format!(
-                "Cluster native installation and service verified (transaction {})",
-                result.pending.transaction_id
-            ),
-        );
-        logger::log(
-            "INFO",
-            "Cluster service is running on the verified installation",
-        );
-        return Ok(());
+        if let Some(pause) = budget.pause() {
+            tokio::time::sleep(pause).await;
+        }
     }
-    #[cfg(not(all(target_os = "macos", voboost_native_adb)))]
+    if status == ClusterInstallStatus::Pending {
+        Err("The head unit is still installing the instrument cluster. Rerun Install to check its progress.".into())
+    } else {
+        Err("Connect the USB cable and rerun Install to check instrument cluster progress. The head unit continues the accepted installation.".into())
+    }
+}
+
+#[derive(PartialEq)]
+enum ClusterInstallStatus {
+    Ready,
+    Pending,
+    Disconnected,
+}
+
+const CLUSTER_INSTALL_PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Checks the already accepted install once without staging files or waiting for completion.
+pub(crate) async fn cluster_install_ready(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    product: &PackagedProduct,
+) -> Result<bool, String> {
+    if !cluster_install_selected(app, serial, product).await? {
+        return Ok(true);
+    }
+    Ok(
+        inspect_cluster_install(app, serial, product, CLUSTER_INSTALL_PROBE_BUDGET).await?
+            == ClusterInstallStatus::Ready,
+    )
+}
+
+async fn inspect_cluster_install(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    product: &PackagedProduct,
+    remaining: std::time::Duration,
+) -> Result<ClusterInstallStatus, String> {
+    use voboost_contract_core::qnx_pairing::InstallCompletion;
+    use ClusterInstallStatus::{Disconnected, Pending, Ready};
+
+    let deadline = tokio::time::Instant::now() + remaining.min(CLUSTER_INSTALL_PROBE_BUDGET);
+    let read = |operation: AdbOperation| async move {
+        let remaining = deadline.checked_duration_since(tokio::time::Instant::now())?;
+        let timeout = remaining.min(operation.deadline());
+        adb::execute_operation_bounded(app.clone(), operation, Some(serial.clone()), timeout)
+            .await
+            .ok()
+    };
+    let transaction = crate::commands::product::install_transaction_id(product)?;
+    let manifest = product.manifest_sha256()?;
+    let (_, catalog) = product.identity("agents.json")?;
+    let Some(reply) = read(AdbOperation::InspectClusterInstall(transaction.clone())).await else {
+        return Ok(Disconnected);
+    };
+    if !reply.success && matches!(reply.exit_code, Some(41 | 42)) {
+        return Err("The head unit returned invalid Cluster installation evidence".into());
+    }
+    if !reply.success || !reply.stderr.is_empty() {
+        return Ok(Disconnected);
+    }
+    if reply.stdout == "pending\n" {
+        return Ok(Pending);
+    }
+    let completed = InstallCompletion::parse(reply.stdout.as_bytes(), &transaction, &manifest)?;
+
+    let Some(reply) = read(AdbOperation::Observe).await else {
+        return Ok(Disconnected);
+    };
+    if !reply.success || !reply.stderr.is_empty() {
+        return Ok(Pending);
+    }
+    let observation = crate::observe_core::parse(&reply.stdout)?;
+    let Some(snapshot) = cluster_install_snapshot(&observation, &catalog) else {
+        return Ok(Pending);
+    };
+    let Some(reply) = read(AdbOperation::InspectInstalled).await else {
+        return Ok(Disconnected);
+    };
+    if !reply.success || !reply.stderr.is_empty() {
+        return Ok(Pending);
+    }
+    verify_installed_content(
+        crate::device_core::installed_content_identity(reply.stdout.as_bytes())?,
+        &manifest,
+    )?;
+    let Some(reply) = read(AdbOperation::InspectUninstallProtocol).await else {
+        return Ok(Disconnected);
+    };
+    if !reply.success || !reply.stderr.is_empty() {
+        return Ok(Pending);
+    }
+    let pairing = cluster_install_pairing(&completed, parse_uninstall_protocol(&reply)?)?;
+    // The receipt proves historical completion. The selected endpoint's
+    // current signed QNX observation and live service establish readiness.
+    if confirm_cluster_install(app, serial, product, pairing, snapshot, deadline).await? {
+        Ok(Ready)
+    } else {
+        Ok(Pending)
+    }
+}
+
+fn cluster_install_pairing(
+    completed: &voboost_contract_core::qnx_pairing::InstallCompletion,
+    protocol: Option<DeviceUninstallProtocol>,
+) -> Result<crate::cluster_pairing::Identity, String> {
+    match protocol {
+        Some(DeviceUninstallProtocol::Cluster(pairing)) if pairing.pair_id == completed.pair_id => {
+            Ok(pairing)
+        }
+        _ => Err("Cluster installation evidence differs from the current pairing".into()),
+    }
+}
+
+fn cluster_install_snapshot(
+    observation: &serde_json::Value,
+    expected_catalog: &str,
+) -> Option<voboost_contract_core::cluster::ClusterSnapshot> {
+    use voboost_contract_core::cluster::{ClusterSnapshot, DeliveryState};
+
+    let runtime = &observation["data"]["files"]["runtime"];
+    if runtime["current"].as_bool() != Some(true) {
+        return None;
+    }
+    let snapshot =
+        serde_json::from_value::<ClusterSnapshot>(runtime["data"]["cluster"].clone()).ok()?;
+    (snapshot.validate().is_ok()
+        && matches!(snapshot.delivery_state, DeliveryState::Idle)
+        && snapshot.catalog_sha256 == expected_catalog
+        && snapshot.generation_id.is_some()
+        && snapshot
+            .boot_id
+            .as_deref()
+            .is_some_and(voboost_contract_core::digest)
+        && snapshot
+            .daemon_epoch
+            .as_deref()
+            .is_some_and(voboost_contract_core::digest)
+        && snapshot.observation_revision > 0)
+        .then_some(snapshot)
+}
+
+#[cfg(all(target_os = "macos", voboost_native_adb))]
+async fn confirm_cluster_install(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    product: &PackagedProduct,
+    pairing: crate::cluster_pairing::Identity,
+    snapshot: voboost_contract_core::cluster::ClusterSnapshot,
+    deadline: tokio::time::Instant,
+) -> Result<bool, String> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    struct Cancellation(Arc<AtomicBool>);
+    impl Drop for Cancellation {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    if deadline <= tokio::time::Instant::now() {
+        return Ok(false);
+    }
+    let keys = app
+        .path()
+        .home_dir()
+        .map_err(|_| "cannot resolve native ADB keys")?
+        .join(".android");
+    let serial = serial.clone();
+    let manifest = product.verified().manifest_bytes().to_vec();
+    let public_key = *product.verified().public_key();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel_on_exit = Cancellation(Arc::clone(&cancel));
+    let supervision = super::device_lock::retain_serial_supervision(serial.as_str());
+    let worker = tokio::task::spawn_blocking(move || {
+        let _supervision = supervision;
+        let mut transport = crate::cluster_bootstrap::NativeTransport::new(&keys, &serial, cancel);
+        cluster_active(&mut transport, &pairing, &snapshot, &manifest, &public_key)
+    });
+    match tokio::time::timeout_at(deadline, worker).await {
+        Ok(Ok(Ok(ready))) => Ok(ready),
+        Ok(Ok(Err(_))) | Err(_) => Ok(false),
+        Ok(Err(_)) => Err("QNX readiness observation worker failed".into()),
+    }
+}
+
+#[cfg(not(all(target_os = "macos", voboost_native_adb)))]
+async fn confirm_cluster_install(
+    _app: &AppHandle,
+    _serial: &DeviceSerial,
+    _product: &PackagedProduct,
+    _pairing: crate::cluster_pairing::Identity,
+    _snapshot: voboost_contract_core::cluster::ClusterSnapshot,
+    _deadline: tokio::time::Instant,
+) -> Result<bool, String> {
+    Err("QNX installation verification requires the native macOS installer transport".into())
+}
+
+#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ClusterActiveGeneration {
+    schema_version: u32,
+    pair_id: String,
+    authority_epoch: String,
+    generation: Option<String>,
+}
+
+#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClusterActiveService {
+    schema_version: u32,
+    running: bool,
+    boot_id: String,
+    daemon_epoch: String,
+    generation_id: String,
+    desired_revision: u64,
+    desired_sha256: String,
+}
+
+#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+fn cluster_active(
+    transport: &mut impl voboost_qconn::bootstrap::Transport,
+    pairing: &crate::cluster_pairing::Identity,
+    snapshot: &voboost_contract_core::cluster::ClusterSnapshot,
+    expected_manifest: &[u8],
+    public_key: &[u8; 32],
+) -> Result<bool, String> {
+    use voboost_contract_core::{
+        digest,
+        install_layout::{CURRENT, GENERATIONS},
+        release::{verify_manifest_signature, MANIFEST_NAME, MANIFEST_SIGNATURE_NAME},
+    };
+
+    let (Some(boot), Some(epoch), Some(generation)) = (
+        snapshot.boot_id.as_deref(),
+        snapshot.daemon_epoch.as_deref(),
+        snapshot.generation_id.as_deref(),
+    ) else {
+        return Ok(false);
+    };
+    let generations = format!("/var/voboost/{GENERATIONS}");
+    let read_active = |transport: &mut _| -> Result<ClusterActiveGeneration, String> {
+        let bytes = voboost_qconn::bootstrap::Transport::read(
+            transport,
+            &format!("{generations}/{CURRENT}"),
+            65536,
+        )?;
+        serde_json::from_slice(&bytes).map_err(|_| "invalid QNX active generation evidence".into())
+    };
+    let active = read_active(transport)?;
+    let Some(storage) = active.generation.as_deref().filter(|id| digest(id)) else {
+        return Ok(false);
+    };
+    if active.schema_version != 1
+        || active.pair_id != pairing.pair_id
+        || active.authority_epoch != pairing.authority_epoch
     {
-        let _ = (app, serial, product);
-        Err("selected Cluster bootstrap requires the native macOS installer transport".into())
+        return Ok(false);
+    }
+    let bytes = transport.read(
+        &format!("/var/voboost/bin/{MANIFEST_NAME}"),
+        expected_manifest.len(),
+    )?;
+    let signature = transport.read(&format!("/var/voboost/bin/{MANIFEST_SIGNATURE_NAME}"), 64)?;
+    if bytes != expected_manifest
+        || verify_manifest_signature(&bytes, &signature, public_key).is_err()
+        || transport.read(
+            &format!("{generations}/{storage}/{MANIFEST_NAME}"),
+            expected_manifest.len(),
+        )? != expected_manifest
+    {
+        return Ok(false);
+    }
+    let service: ClusterActiveService =
+        serde_json::from_slice(&transport.read("/var/voboost/service.json", 2048)?)
+            .map_err(|_| "invalid QNX active service evidence")?;
+    Ok(service.schema_version == 1
+        && service.running
+        && service.boot_id == boot
+        && service.daemon_epoch == epoch
+        && service.generation_id == generation
+        && service.desired_revision == snapshot.desired_revision
+        && service.desired_sha256 == snapshot.desired_sha256
+        && read_active(transport)? == active
+        && voboost_qconn::bootstrap::confirm_installed_service(
+            transport,
+            &pairing.pair_id,
+            boot,
+            epoch,
+        )?)
+}
+
+#[cfg(test)]
+mod cluster_install_readiness_tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use voboost_contract_core::{
+        cluster::ClusterSnapshot, qnx_pairing::InstallCompletion, release::Manifest,
+    };
+    use voboost_qconn::bootstrap::Transport;
+
+    const MANIFEST: &[u8] =
+        include_bytes!("../../../../voboost/release/fixtures/voboost/valid/minimal.json");
+    const ACTIVE: &str = "/var/voboost/generations/current";
+    const SERVICE: &str = "/var/voboost/service.json";
+    const INSTALLED_MANIFEST: &str = "/var/voboost/bin/voboost.json";
+    const INSTALLED_SIGNATURE: &str = "/var/voboost/bin/voboost.json.sig";
+
+    struct Readback {
+        files: BTreeMap<String, Vec<u8>>,
+        process: Vec<u8>,
+    }
+
+    impl Transport for Readback {
+        fn read(&mut self, path: &str, maximum: usize) -> Result<Vec<u8>, String> {
+            let bytes = &self.files[path];
+            assert!(bytes.len() <= maximum, "{path} exceeds fixture bound");
+            Ok(bytes.clone())
+        }
+
+        fn upload(&mut self, _: &str, _: &[u8], _: u32) -> Result<(), String> {
+            panic!("install readiness must only observe");
+        }
+
+        fn rename(&mut self, _: &str, _: &str) -> Result<(), String> {
+            panic!("install readiness must only observe");
+        }
+
+        fn launch(&mut self, _: &str, _: &[&str]) -> Result<(), String> {
+            panic!("install readiness must only observe");
+        }
+
+        fn launch_receipt(&mut self, executable: &str, argv: &[&str]) -> Result<Vec<u8>, String> {
+            assert_eq!(executable, "/bin/pidin");
+            assert_eq!(argv, ["/bin/pidin", "-p", "891", "ar"]);
+            Ok(self.process.clone())
+        }
+    }
+
+    fn pairing() -> crate::cluster_pairing::Identity {
+        crate::cluster_pairing::Identity {
+            pair_id: "3".repeat(64),
+            authority_epoch: "4".repeat(64),
+            qnx_public_key: "5".repeat(64),
+        }
+    }
+
+    fn published_manifest() -> Manifest {
+        Manifest::parse(MANIFEST).unwrap()
+    }
+
+    fn packaged_catalog() -> String {
+        published_manifest()
+            .agent_catalog_sha256()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn completion(boot: &str) -> InstallCompletion {
+        InstallCompletion {
+            schema_version: 1,
+            android_transaction_id: "1".repeat(64),
+            cluster_transaction_id: "2".repeat(64),
+            release_manifest_sha256: published_manifest().digest().unwrap(),
+            pair_id: pairing().pair_id,
+            boot_id: boot.into(),
+        }
+    }
+
+    fn observation(catalog: &str, boot: &str) -> serde_json::Value {
+        let desired = voboost_contract_core::cluster::desired_digest(&[]).unwrap();
+        json!({"data":{"files":{"runtime":{"current":true,"data":{"cluster":{
+            "schemaVersion": 1,
+            "domain": "cluster",
+            "snapshotRevision": 7,
+            "catalogSha256": catalog,
+            "generationId": "6".repeat(64),
+            "desiredRevision": 2,
+            "desiredSha256": desired,
+            "observationRevision": 5,
+            "bootId": boot,
+            "daemonEpoch": "7".repeat(64),
+            "deliveryState": "idle",
+            "agents": []
+        }}}}}})
+    }
+
+    fn fixture(snapshot: &ClusterSnapshot, sign: &SigningKey) -> Readback {
+        let pair = pairing();
+        let storage = "8".repeat(64);
+        let boot = snapshot.boot_id.as_deref().unwrap();
+        Readback {
+            files: BTreeMap::from([
+                (
+                    ACTIVE.into(),
+                    serde_json::to_vec(&json!({
+                        "schemaVersion": 1,
+                        "pairId": pair.pair_id,
+                        "authorityEpoch": pair.authority_epoch,
+                        "generation": storage,
+                        "observationRevision": 5,
+                    }))
+                    .unwrap(),
+                ),
+                (INSTALLED_MANIFEST.into(), MANIFEST.to_vec()),
+                (
+                    INSTALLED_SIGNATURE.into(),
+                    sign.sign(MANIFEST).to_bytes().to_vec(),
+                ),
+                (
+                    format!("/var/voboost/generations/{storage}/voboost.json"),
+                    MANIFEST.to_vec(),
+                ),
+                (
+                    SERVICE.into(),
+                    serde_json::to_vec(&json!({
+                        "schemaVersion": 1,
+                        "pid": 891,
+                        "running": true,
+                        "bootId": boot,
+                        "daemonEpoch": snapshot.daemon_epoch,
+                        "generationId": snapshot.generation_id,
+                        "desiredRevision": snapshot.desired_revision,
+                        "desiredSha256": snapshot.desired_sha256,
+                    }))
+                    .unwrap(),
+                ),
+                (
+                    format!("/dev/shmem/voboost-boot-{}", pair.pair_id),
+                    format!("{boot}\n").into_bytes(),
+                ),
+                (
+                    "/var/voboost/supervisor.delivery".into(),
+                    format!("VBCSUP1\n{boot}\n").into_bytes(),
+                ),
+            ]),
+            process: b"891 /var/voboost/bin/voboost-cluster-daemon daemon /var/voboost/boot.json\n"
+                .to_vec(),
+        }
+    }
+
+    // The protected completion belongs to the original install transaction and
+    // the current pairing. A later boot can supply new independent live proof.
+    #[test]
+    fn confirmed_cluster_install_survives_an_ordinary_qnx_restart() {
+        let catalog = packaged_catalog();
+        let installed_boot = "b".repeat(64);
+        let current_boot = "c".repeat(64);
+        let installed = completion(&installed_boot);
+        let bytes = voboost_contract_core::ascii_json(&installed).unwrap();
+        let receipt = InstallCompletion::parse(
+            &bytes,
+            &installed.android_transaction_id,
+            &installed.release_manifest_sha256,
+        )
+        .unwrap();
+        let pair =
+            cluster_install_pairing(&receipt, Some(DeviceUninstallProtocol::Cluster(pairing())))
+                .unwrap();
+        let sign = SigningKey::from_bytes(&[37; 32]);
+        for boot in [&installed_boot, &current_boot] {
+            let snapshot =
+                cluster_install_snapshot(&observation(&catalog, boot), &catalog).unwrap();
+            assert!(cluster_active(
+                &mut fixture(&snapshot, &sign),
+                &pair,
+                &snapshot,
+                MANIFEST,
+                sign.verifying_key().as_bytes(),
+            )
+            .unwrap());
+        }
+    }
+
+    #[test]
+    fn retained_install_requires_exact_transaction_release_and_pair() {
+        let installed = completion(&"b".repeat(64));
+        let bytes = voboost_contract_core::ascii_json(&installed).unwrap();
+        assert!(InstallCompletion::parse(
+            &bytes,
+            &"9".repeat(64),
+            &installed.release_manifest_sha256,
+        )
+        .is_err());
+        assert!(InstallCompletion::parse(
+            &bytes,
+            &installed.android_transaction_id,
+            &"9".repeat(64),
+        )
+        .is_err());
+        assert!(InstallCompletion::parse(
+            &bytes[..bytes.len() - 1],
+            &installed.android_transaction_id,
+            &installed.release_manifest_sha256,
+        )
+        .is_err());
+        let mut other = pairing();
+        other.pair_id = "9".repeat(64);
+        assert!(
+            cluster_install_pairing(&installed, Some(DeviceUninstallProtocol::Cluster(other)))
+                .is_err()
+        );
+        assert!(
+            cluster_install_pairing(&installed, Some(DeviceUninstallProtocol::Android)).is_err()
+        );
+    }
+
+    #[test]
+    fn public_snapshot_requires_current_catalog_and_complete_qnx_observation() {
+        let catalog = packaged_catalog();
+        let original = observation(&catalog, &"c".repeat(64));
+        for (field, value) in [
+            ("catalogSha256", json!("9".repeat(64))),
+            ("deliveryState", json!("pending")),
+            ("generationId", json!(null)),
+            ("bootId", json!("malformed")),
+            ("daemonEpoch", json!(null)),
+            ("observationRevision", json!(0)),
+        ] {
+            let mut invalid = original.clone();
+            invalid["data"]["files"]["runtime"]["data"]["cluster"][field] = value;
+            assert!(
+                cluster_install_snapshot(&invalid, &catalog).is_none(),
+                "{field}"
+            );
+        }
+        let mut historical = original;
+        historical["data"]["files"]["runtime"]["current"] = json!(false);
+        assert!(cluster_install_snapshot(&historical, &catalog).is_none());
+    }
+
+    #[test]
+    fn qnx_readback_requires_exact_active_product_pair_and_live_service() {
+        let catalog = packaged_catalog();
+        let boot = "c".repeat(64);
+        let snapshot = cluster_install_snapshot(&observation(&catalog, &boot), &catalog).unwrap();
+        let sign = SigningKey::from_bytes(&[37; 32]);
+        let check = |readback: &mut Readback| {
+            cluster_active(
+                readback,
+                &pairing(),
+                &snapshot,
+                MANIFEST,
+                sign.verifying_key().as_bytes(),
+            )
+        };
+        for (path, field, value) in [
+            (ACTIVE, "authorityEpoch", json!("9".repeat(64))),
+            (ACTIVE, "generation", json!("../other")),
+            (ACTIVE, "pairId", json!("9".repeat(64))),
+            (SERVICE, "daemonEpoch", json!("9".repeat(64))),
+            (SERVICE, "generationId", json!("9".repeat(64))),
+            (SERVICE, "desiredRevision", json!(3)),
+            (SERVICE, "running", json!(false)),
+        ] {
+            let mut readback = fixture(&snapshot, &sign);
+            let mut document: serde_json::Value =
+                serde_json::from_slice(&readback.files[path]).unwrap();
+            document[field] = value;
+            readback
+                .files
+                .insert(path.into(), serde_json::to_vec(&document).unwrap());
+            assert!(!check(&mut readback).unwrap(), "{path} {field}");
+        }
+        let mut old = published_manifest();
+        old.release_identity = "1.0.0".into();
+        assert_eq!(old.agent_catalog_sha256().unwrap(), catalog);
+        let old = old.canonical_bytes().unwrap();
+        assert_ne!(old, MANIFEST);
+        let mut readback = fixture(&snapshot, &sign);
+        readback.files.insert(
+            INSTALLED_SIGNATURE.into(),
+            sign.sign(&old).to_bytes().to_vec(),
+        );
+        readback
+            .files
+            .insert(INSTALLED_MANIFEST.into(), old.clone());
+        assert!(!check(&mut readback).unwrap());
+
+        let mut readback = fixture(&snapshot, &sign);
+        readback.files.insert(
+            format!("/var/voboost/generations/{}/voboost.json", "8".repeat(64)),
+            old,
+        );
+        assert!(!check(&mut readback).unwrap());
+
+        let mut readback = fixture(&snapshot, &sign);
+        readback.files.get_mut(INSTALLED_SIGNATURE).unwrap()[0] ^= 1;
+        assert!(!check(&mut readback).unwrap());
+
+        let mut readback = fixture(&snapshot, &sign);
+        readback.files.insert(
+            format!("/dev/shmem/voboost-boot-{}", pairing().pair_id),
+            format!("{}\n", "b".repeat(64)).into_bytes(),
+        );
+        assert!(!check(&mut readback).unwrap());
+
+        let mut readback = fixture(&snapshot, &sign);
+        readback.process.clear();
+        assert!(!check(&mut readback).unwrap());
     }
 }
 
@@ -6898,25 +7735,6 @@ async fn provision_android_cluster(
     })
     .await?;
     Ok(())
-}
-
-#[cfg(unix)]
-async fn read_cluster_pairing_profile(
-    app: &AppHandle,
-    serial: &DeviceSerial,
-) -> Result<crate::cluster_pairing::PairingProfile, String> {
-    let result = adb::execute_operation(
-        app.clone(),
-        AdbOperation::ReadInstalledVehicleProfile,
-        Some(serial.clone()),
-    )
-    .await?;
-    if !result.success {
-        return Err(command_failure(&result));
-    }
-    Ok(cluster_pairing_profile(
-        crate::installed_profile::powertrain(&result.stdout)?,
-    ))
 }
 
 fn cluster_provision_busy(result: &adb::CommandResult) -> bool {

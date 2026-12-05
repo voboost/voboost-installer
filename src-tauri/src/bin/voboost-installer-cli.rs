@@ -3,8 +3,6 @@
 mod cache_recovery_acceptance;
 #[path = "../cluster_bootstrap.rs"]
 mod cluster_bootstrap;
-#[path = "../cluster_install.rs"]
-mod cluster_install;
 #[path = "../cluster_pairing.rs"]
 mod cluster_pairing;
 #[path = "../cluster_qconn.rs"]

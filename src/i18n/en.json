@@ -86,6 +86,8 @@
     },
     "inspection": {
         "checking": "Checking the connected vehicle…",
+        "clusterPending": "Instrument cluster setup pending",
+        "androidInstalled": "Android installation is complete.",
         "retry": "Check again",
         "unknownTitle": "Could not check the vehicle",
         "unknownDescription": "Check the USB cable and approve USB debugging on the vehicle screen, then try again. Actions will become available after the check succeeds."
@@ -147,6 +149,8 @@
         "modeTitle": "Startup mode",
         "modeDescription": "Choose how Voboost starts when the vehicle turns on.",
         "applyMode": "Apply mode",
+        "updateTitle": "Update",
+        "updateDescription": "Update to the version in this installer and keep your settings.",
         "restoreTitle": "Restore after a firmware update",
         "restoreDescription": "Restore Voboost after a stock firmware update.",
         "restoreConfirmTitle": "Restore Voboost?",
@@ -158,6 +162,7 @@
         "uninstallConfirmTitle": "Uninstall Voboost?",
         "uninstallConfirm": "Voboost and the changes it made will be removed. Keep the cable connected until removal finishes.",
         "results": {
+            "update": "Voboost updated.",
             "mode": "Startup mode saved for the next vehicle start.",
             "restore": "Voboost restored.",
             "uninstall": "Voboost removed."

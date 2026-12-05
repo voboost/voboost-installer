@@ -1,8 +1,11 @@
 //! Offline per-device Cluster provisioning. macOS uses its system LibreSSL;
 //! no Homebrew executable, Python runtime, or independently encoded ASN.1.
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use voboost_contract_core::{catalog::BuildIdentity, qnx_pairing::Applicability};
+pub use voboost_contract_core::qnx_pairing::PairingProfile;
 
 #[cfg(target_os = "macos")]
 #[path = "cluster_pairing_retirement.rs"]
@@ -10,32 +13,6 @@ mod retirement;
 #[cfg(target_os = "macos")]
 pub(crate) use retirement::Retirement;
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PairingProfile {
-    pub root: String,
-    pub expected_executable: String,
-    pub expected_build_ids: Vec<BuildIdentity>,
-    pub profile: Applicability,
-    pub host: String,
-    pub port: u16,
-    pub listen_address: String,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BuildIdentity {
-    pub path: String,
-    pub build_id: String,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Applicability {
-    pub chip: Option<String>,
-    pub vehicle: Option<String>,
-    pub powertrain: Option<String>,
-    pub market: Option<String>,
-    pub qnx_version: Option<String>,
-}
 /// These paths contain private device credentials. Do not log their contents.
 pub struct PreparedPairing {
     pub android_provision: PathBuf,
@@ -66,131 +43,6 @@ impl PreparedPairing {
             native_client_ca: output.join("native/client-ca.crt"),
         }
     }
-}
-
-fn safe_path(value: &str) -> bool {
-    value.len() <= 512
-        && value.starts_with('/')
-        && value.split('/').skip(1).all(|part| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
-}
-impl PairingProfile {
-    fn validate(&self) -> Result<(), String> {
-        if !safe_path(&self.root)
-            || self.root.len() + 17 > 103
-            || !safe_path(&self.expected_executable)
-            || self.port == 0
-            || self.host.parse::<std::net::Ipv4Addr>().is_err()
-            || self.listen_address.parse::<std::net::Ipv4Addr>().is_err()
-            || self.expected_build_ids.is_empty()
-            || self.expected_build_ids.len() > 8
-        {
-            return Err("invalid explicit native pairing profile".into());
-        }
-        let mut prior = "";
-        let mut executable = false;
-        for build in &self.expected_build_ids {
-            if !safe_path(&build.path)
-                || build.path.as_str() <= prior
-                || build.build_id.is_empty()
-                || build.build_id.len() > 128
-                || build.build_id.len() % 2 != 0
-                || !build
-                    .build_id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return Err("invalid ordered native build identity".into());
-            }
-            prior = &build.path;
-            executable |= build.path == self.expected_executable;
-        }
-        if !executable {
-            return Err("native executable build identity missing".into());
-        }
-        for axis in [
-            &self.profile.chip,
-            &self.profile.vehicle,
-            &self.profile.powertrain,
-            &self.profile.market,
-            &self.profile.qnx_version,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if axis.is_empty()
-                || axis.len() > 64
-                || !axis
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-            {
-                return Err("invalid native applicability axis".into());
-            }
-        }
-        Ok(())
-    }
-}
-
-// Field order is the canonical wire order defined by the daemon/native structs.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Provision<'a> {
-    schema_version: u32,
-    pair_id: &'a str,
-    authority_epoch: &'a str,
-    android_public_key: &'a str,
-    qnx_public_key: &'a str,
-    transport: Transport<'a>,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Transport<'a> {
-    host: &'a str,
-    port: u16,
-    server_certificate_sha256: &'a str,
-    client_certificate_sha256: &'a str,
-    credentials: Credentials,
-}
-#[derive(Serialize)]
-struct Credentials {
-    size: usize,
-    sha256: String,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeConfig<'a> {
-    schema_version: u32,
-    root: &'a str,
-    pair_id: &'a str,
-    authority_epoch: &'a str,
-    android_public_key: &'a str,
-    qnx_public_key: &'a str,
-    ipc_secret: String,
-    boot_identity_file: String,
-    expected_executable: &'a str,
-    expected_build_ids: &'a [BuildIdentity],
-    profile: &'a Applicability,
-    listen: Listen<'a>,
-    tls: Tls<'a>,
-}
-#[derive(Serialize)]
-struct Listen<'a> {
-    address: &'a str,
-    port: u16,
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Tls<'a> {
-    server_certificate: String,
-    server_private_key: String,
-    client_ca: String,
-    client_certificate_sha256: &'a str,
 }
 
 /// Reopen only the original complete protected authority; never generate replacements.
@@ -390,12 +242,19 @@ pub fn prepare(profile: &PairingProfile, output: &Path) -> Result<PreparedPairin
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn install_setup(base: &Path, transaction: &str, manifest: &str) -> Result<Vec<u8>, String> {
+    macos::install_setup(base, transaction, manifest)
+}
+
+#[cfg(target_os = "macos")]
 mod macos {
     use super::*;
     use std::fs::{self, DirBuilder, OpenOptions};
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::process::{Command, Stdio};
+    use voboost_contract_core::qnx_pairing::{InstallSetup, PairingMaterial, Provision};
+    use voboost_contract_core::wire::{BlobIdentity, Transport};
 
     fn directory(path: &Path) -> Result<(), String> {
         DirBuilder::new()
@@ -425,6 +284,44 @@ mod macos {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(|_| "pairing entropy unavailable")?;
         Ok(seed)
+    }
+
+    pub(super) fn install_setup(base: &Path, transaction: &str, manifest: &str) -> Result<Vec<u8>, String> {
+        let output = base.join(format!("setup-{}", hex::encode(random()?)));
+        directory(&output)?;
+        struct Work(PathBuf);
+        impl Drop for Work {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let output = Work(output);
+        let profile = PairingProfile::free_a9(None);
+        let (paths, pairing) = generate_material(&profile.host, profile.port, &output.0)?;
+        let read = read_retained_pairing_member;
+        let read_seed = |path: &Path| -> Result<[u8; 32], String> {
+            let mut bytes = read(path)?;
+            let seed = bytes.as_slice().try_into().map_err(|_| "generated pairing seed length invalid".into());
+            bytes.fill(0);
+            seed
+        };
+        let setup = InstallSetup {
+            schema_version: 1,
+            transaction_id: transaction.into(),
+            release_manifest_sha256: manifest.into(),
+            cluster_transaction_id: hex::encode(random()?),
+            challenge: hex::encode(random()?),
+            pairing,
+            provision: serde_json::from_slice(&read(&paths.android_provision)?)
+                .map_err(|_| "generated Cluster provision is invalid")?,
+            android_seed: read_seed(&paths.android_signing_seed)?,
+            transport_credentials: read(&paths.android_transport)?,
+            cluster_seed: read_seed(&paths.native_signing_seed)?,
+            server_certificate: read(&paths.native_server_certificate)?,
+            server_private_key: read(&paths.native_server_private_key)?,
+            client_ca: read(&paths.native_client_ca)?,
+        };
+        setup.canonical_bytes()
     }
     fn seed(path: &Path) -> Result<String, String> {
         let seed = random()?;
@@ -574,6 +471,19 @@ mod macos {
         profile: &PairingProfile,
         output: &Path,
     ) -> Result<PreparedPairing, String> {
+        let (paths, material) = generate_material(&profile.host, profile.port, output)?;
+        let mut config = material.boot_config(profile)?;
+        let written = write(&paths.native_config, &config);
+        config.fill(0);
+        written?;
+        Ok(paths)
+    }
+
+    pub(super) fn generate_material(
+        host: &str,
+        port: u16,
+        output: &Path,
+    ) -> Result<(PreparedPairing, PairingMaterial), String> {
         let paths = PreparedPairing::paths(output);
         let work = output.join("work");
         for path in [output.join("android"), output.join("native"), work.clone()] {
@@ -585,8 +495,8 @@ mod macos {
             &work.join("request.cnf"),
             b"[req]\ndistinguished_name=dn\n[dn]\n",
         )?;
-        cert(&work, "server", "serverAuth", &profile.host)?;
-        cert(&work, "client", "clientAuth", &profile.host)?;
+        cert(&work, "server", "serverAuth", host)?;
+        cert(&work, "client", "clientAuth", host)?;
         let server_pin = certificate_pin(&work.join("server.crt"))?;
         let client_pin = certificate_pin(&work.join("client.crt"))?;
         let client_key = work.join("client.key");
@@ -626,56 +536,40 @@ mod macos {
         }
         let pair_id = hex::encode(random()?);
         let epoch = hex::encode(random()?);
-        let credentials =
+        let mut credentials =
             fs::read(&paths.android_transport).map_err(|_| "cannot read generated transport")?;
-        json(
-            &paths.android_provision,
-            &Provision {
-                schema_version: 1,
-                pair_id: &pair_id,
-                authority_epoch: &epoch,
-                android_public_key: &android_key,
-                qnx_public_key: &qnx_key,
-                transport: Transport {
-                    host: &profile.host,
-                    port: profile.port,
-                    server_certificate_sha256: &server_pin,
-                    client_certificate_sha256: &client_pin,
-                    credentials: Credentials {
-                        size: credentials.len(),
-                        sha256: digest(&credentials),
-                    },
+        let provision = Provision {
+            schema_version: 1,
+            pair_id: pair_id.clone(),
+            authority_epoch: epoch.clone(),
+            android_public_key: android_key.clone(),
+            qnx_public_key: qnx_key.clone(),
+            transport: Transport {
+                host: host.into(),
+                port,
+                server_certificate_sha256: server_pin,
+                client_certificate_sha256: client_pin.clone(),
+                credentials: BlobIdentity {
+                    size: credentials.len() as u64,
+                    sha256: digest(&credentials),
                 },
             },
-        )?;
-        json(
-            &paths.native_config,
-            &NativeConfig {
-                schema_version: 1,
-                root: &profile.root,
-                pair_id: &pair_id,
-                authority_epoch: &epoch,
-                android_public_key: &android_key,
-                qnx_public_key: &qnx_key,
-                ipc_secret: hex::encode(random()?),
-                boot_identity_file: format!("/dev/shmem/voboost-boot-{pair_id}"),
-                expected_executable: &profile.expected_executable,
-                expected_build_ids: &profile.expected_build_ids,
-                profile: &profile.profile,
-                listen: Listen {
-                    address: &profile.listen_address,
-                    port: profile.port,
-                },
-                tls: Tls {
-                    server_certificate: format!("{}/server.crt", profile.root),
-                    server_private_key: format!("{}/server.key", profile.root),
-                    client_ca: format!("{}/client-ca.crt", profile.root),
-                    client_certificate_sha256: &client_pin,
-                },
-            },
-        )?;
+        };
+        credentials.fill(0);
+        provision.validate()?;
+        json(&paths.android_provision, &provision)?;
         fs::remove_dir_all(&work).map_err(|_| "cannot remove transient pairing credentials")?;
-        Ok(paths)
+        Ok((
+            paths,
+            PairingMaterial {
+                pair_id,
+                authority_epoch: epoch,
+                android_public_key: android_key,
+                qnx_public_key: qnx_key,
+                ipc_secret: hex::encode(random()?),
+                client_certificate_sha256: client_pin,
+            },
+        ))
     }
 }
 
@@ -902,6 +796,72 @@ mod tests {
         let mut v = [0; 8];
         getrandom::fill(&mut v).unwrap();
         v
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pairing_material_precedes_observation_without_changing_authority() {
+        use std::fs;
+        use std::os::unix::fs::DirBuilderExt;
+        use voboost_contract_core::qnx_pairing::InstallSetup;
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let private = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("pairing-material-test-{}", hex::encode(getrandom_id())));
+        fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
+        let private = Cleanup(private);
+        let mut profile = profile();
+        let build_ids = std::mem::take(&mut profile.expected_build_ids);
+        let (paths, material) =
+            macos::generate_material(&profile.host, profile.port, &private.0).unwrap();
+        assert!(!paths.native_config.exists());
+        assert!(material.boot_config(&profile).is_err());
+
+        let read = |path: &Path| read_retained_pairing_member(path).unwrap();
+        let transaction = "1".repeat(64);
+        let manifest = "2".repeat(64);
+        let mut staging = InstallSetup {
+            schema_version: 1,
+            transaction_id: transaction.clone(),
+            release_manifest_sha256: manifest.clone(),
+            cluster_transaction_id: "3".repeat(64),
+            challenge: "4".repeat(64),
+            pairing: material,
+            provision: serde_json::from_slice(&read(&paths.android_provision)).unwrap(),
+            android_seed: read(&paths.android_signing_seed).try_into().unwrap(),
+            transport_credentials: read(&paths.android_transport),
+            cluster_seed: read(&paths.native_signing_seed).try_into().unwrap(),
+            server_certificate: read(&paths.native_server_certificate),
+            server_private_key: read(&paths.native_server_private_key),
+            client_ca: read(&paths.native_client_ca),
+        };
+        let mut transferred = staging.canonical_bytes().unwrap();
+        assert!(InstallSetup::parse(&transferred, &"0".repeat(64), &manifest).is_err());
+        assert!(InstallSetup::parse(&transferred, &transaction, &"0".repeat(64)).is_err());
+        let observed = InstallSetup::parse(&transferred, &transaction, &manifest).unwrap();
+        transferred.fill(0);
+        profile.expected_build_ids = build_ids;
+        let mut config = observed.pairing.boot_config(&profile).unwrap();
+        let boot: serde_json::Value = serde_json::from_slice(&config).unwrap();
+        config.fill(0);
+        let provision: serde_json::Value =
+            serde_json::from_slice(&fs::read(paths.android_provision).unwrap()).unwrap();
+        for key in [
+            "pairId",
+            "authorityEpoch",
+            "androidPublicKey",
+            "qnxPublicKey",
+        ] {
+            assert_eq!(boot[key], provision[key]);
+        }
+        assert_eq!(boot["expectedBuildIds"][0]["buildId"], "abcdef");
+        staging.cluster_seed = staging.android_seed;
+        assert!(staging.canonical_bytes().is_err());
     }
 
     #[cfg(target_os = "macos")]

@@ -117,6 +117,14 @@ function App() {
         content = (
             <CurrentOperationScreen inspection={startup.inspection} onRefresh={startup.refresh} />
         );
+    } else if (!ownsWizard && startup.inspection?.route === 'cluster-install-pending') {
+        content = (
+            <StartupScreen
+                clusterPending
+                diagnostic={startup.inspection.diagnostic}
+                onRetry={startup.refresh}
+            />
+        );
     } else if (!ownsWizard && startup.inspection?.route === 'management') {
         content = <ManagementScreen inspection={startup.inspection} onRefresh={startup.refresh} />;
     } else if (!ownsWizard && startup.inspection?.route === 'unknown') {

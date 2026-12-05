@@ -39,6 +39,11 @@ description = "Allow one GUI request for the signed device install workflow"
 commands.allow = ["run_device_install"]
 
 [[permission]]
+identifier = "allow-run-device-update"
+description = "Allow one GUI request to update using the signed embedded package"
+commands.allow = ["run_device_update"]
+
+[[permission]]
 identifier = "allow-run-device-restore"
 description = "Allow one GUI request for the signed device restore workflow"
 commands.allow = ["run_device_restore"]

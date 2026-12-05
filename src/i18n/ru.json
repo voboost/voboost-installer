@@ -85,6 +85,8 @@
         "instructions": "Откройте вкладку Voboost в настройках машины и включите нужные функции."
     },
     "inspection": {
+        "clusterPending": "Установка на приборку ещё не завершена",
+        "androidInstalled": "Установка на Android завершена.",
         "checking": "Проверяем подключённый автомобиль…",
         "retry": "Проверить снова",
         "unknownTitle": "Не удалось проверить автомобиль",
@@ -147,6 +149,8 @@
         "modeTitle": "Режим запуска",
         "modeDescription": "Выберите, как Voboost будет запускаться при включении автомобиля.",
         "applyMode": "Применить режим",
+        "updateTitle": "Обновить",
+        "updateDescription": "Обновить до версии из этого установщика и сохранить настройки.",
         "restoreTitle": "Восстановление после обновления прошивки",
         "restoreDescription": "Восстановить работу Voboost после обновления штатной прошивки.",
         "restoreConfirmTitle": "Восстановить Voboost?",
@@ -158,6 +162,7 @@
         "uninstallConfirmTitle": "Удалить Voboost?",
         "uninstallConfirm": "Voboost и внесённые им изменения будут удалены. Не отключайте кабель до завершения удаления.",
         "results": {
+            "update": "Voboost обновлён.",
             "mode": "Режим запуска сохранён для следующего запуска машины.",
             "restore": "Voboost восстановлен.",
             "uninstall": "Voboost удалён."

@@ -24,7 +24,7 @@ absence_end init-file "$init_file"
 # judged together, so a dying tool, a denied read or an error text can never
 # be promoted to absence. The known OEM verdicts (probed on the pristine AVD
 # under adb root) are:
-#   pm path ru.voboost         -> exit 1 with empty stdout and empty stderr
+#   pm list packages -u --user 0 ru.voboost -> exit 0 without an exact package record
 #   appops get ru.voboost ...  -> exit 255, stderr "No UID for ru.voboost in user 0"
 #   getprop init.svc.<service> -> exit 0 with empty stdout (service absent)
 # Every other outcome stays unobservable and fails closed. The split
@@ -39,11 +39,21 @@ if test -n "$capture_dir"; then
   pm_probe=$capture_dir/voboost-absence.$$.pm
   rm -f "$pm_probe" 2>/dev/null || true
   if : > "$pm_probe" 2>/dev/null; then
-    pm_stdout=$(pm path ru.voboost 2>"$pm_probe"); pm_status=$?
-    pm_stderr=$(cat "$pm_probe" 2>/dev/null); rm -f "$pm_probe"
-    if test "$pm_status" -eq 1 && test -z "$pm_stdout" && test -z "$pm_stderr"; then
-      package=true
+    pm_stdout=$(pm list packages -u --user 0 ru.voboost 2>"$pm_probe"); pm_status=$?
+    if test "$pm_status" -eq 0 && test ! -s "$pm_probe"; then
+      if test -z "$pm_stdout"; then
+        package=true
+      else
+        printf '%s\n' "$pm_stdout" | LC_ALL=C grep -Eqv '^package:[a-z0-9_.]+$'
+        pm_format_status=$?
+        printf '%s\n' "$pm_stdout" | grep -Fxq 'package:ru.voboost'
+        pm_product_status=$?
+        if test "$pm_format_status" -eq 1 && test "$pm_product_status" -eq 1; then
+          package=true
+        fi
+      fi
     fi
+    rm -f "$pm_probe"
   fi
 fi
 absence_end package "$package"

@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+const source = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+const testWindow = source.match(
+    /#\[cfg\(feature = "gui-test"\)\]\s*let window_builder = \{([\s\S]*?)\n\s*\};\s*window_builder\.build\(\)\?/u
+)?.[1];
+
 describe('main GUI capability', () => {
     it('keeps production ACL static and enables dynamic ACL only for GUI tests', () => {
         const manifest = readFileSync(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');
@@ -16,35 +21,28 @@ describe('main GUI capability', () => {
         );
     });
     it('restricts native theme overrides to the gui-test window builder', () => {
-        const source = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
-        const block = source
-            .split('#[cfg(feature = "gui-test")]\n                let window_builder = {')[1]
-            ?.split('\n                };')[0];
-        expect(block).toBeDefined();
-        expect(block).toContain('std::env::var("VOBOOST_GUI_TEST_THEME")');
-        expect(block).toContain('"light" => Some(tauri::Theme::Light)');
-        expect(block).toContain('"dark" => Some(tauri::Theme::Dark)');
-        expect(block).toContain('Err(std::env::VarError::NotPresent) => None');
-        expect(block).toContain('VOBOOST_GUI_TEST_THEME must be light or dark');
-        expect(block).toContain('.theme(theme)');
+        expect(testWindow).toBeDefined();
+        expect(testWindow).toContain('std::env::var("VOBOOST_GUI_TEST_THEME")');
+        expect(testWindow).toContain('"light" => Some(tauri::Theme::Light)');
+        expect(testWindow).toContain('"dark" => Some(tauri::Theme::Dark)');
+        expect(testWindow).toContain('Err(std::env::VarError::NotPresent) => None');
+        expect(testWindow).toContain('VOBOOST_GUI_TEST_THEME must be light or dark');
+        expect(testWindow).toContain('.theme(theme)');
         expect(source.match(/std::env::var\("VOBOOST_GUI_TEST_THEME"\)/g)).toHaveLength(1);
     });
 
     it('keeps every diagnostic window ordinary and unfocused', () => {
-        const source = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
-        const block = source
-            .split('#[cfg(feature = "gui-test")]\n                let window_builder = {')[1]
-            ?.split('\n                };')[0];
-        expect(block).toContain('match std::env::var("VOBOOST_GUI_TEST_VISUAL")');
-        expect(block).toContain('Ok(value) if value == "1"');
-        expect(block).toContain('window_builder.focused(false).visible(true)');
+        expect(testWindow).toBeDefined();
+        expect(testWindow).toContain('match std::env::var("VOBOOST_GUI_TEST_VISUAL")');
+        expect(testWindow).toContain('Ok(value) if value == "1"');
+        expect(testWindow).toContain('window_builder.focused(false).visible(true)');
         expect(source).not.toContain('.always_on_top(true)');
-        expect(block).toContain(
+        expect(testWindow).toContain(
             'Err(std::env::VarError::NotPresent) => window_builder.focused(false)'
         );
-        expect(block).toContain('VOBOOST_GUI_TEST_VISUAL must be 1 or unset');
+        expect(testWindow).toContain('VOBOOST_GUI_TEST_VISUAL must be 1 or unset');
         expect(source.match(/std::env::var\("VOBOOST_GUI_TEST_VISUAL"\)/g)).toHaveLength(1);
-        expect(block).not.toContain('.set_focus(');
+        expect(testWindow).not.toContain('.set_focus(');
     });
 
     it('grants the registered read-only compatibility command to the main GUI', () => {
@@ -79,6 +77,7 @@ describe('main GUI capability', () => {
             'allow-get-devices',
             'allow-inspect-device-compatibility',
             'allow-run-device-install',
+            'allow-run-device-update',
             'allow-run-device-restore',
             'allow-run-device-uninstall',
             'allow-inspect-installer-startup',

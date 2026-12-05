@@ -390,6 +390,7 @@ describe('InstallScreen operation wiring', () => {
 });
 
 it('retains received native milestones without showing unreceived stages', async () => {
+    install.initializeInstall.mockResolvedValueOnce(true);
     useAppStore.setState({
         installStatus: 'running',
         milestone: 'restart',

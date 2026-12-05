@@ -4,6 +4,10 @@ export type VersionRelation = 'older' | 'equal' | 'newer' | 'unknown';
 export type ContentRelation = 'same' | 'different' | 'unknown';
 export type DeviceOperation = 'install' | 'update' | 'restore' | 'uninstall';
 
+export interface UninstallOutcome {
+    state?: 'partial' | 'android-clean' | 'already-absent';
+}
+
 export interface CurrentOperation {
     operation: DeviceOperation;
     transactionId: string;
@@ -33,6 +37,12 @@ export interface ManagementActions {
 
 export type StartupInspection =
     | { route: 'absent'; deviceSerial: string; installerVersion: string }
+    | {
+          route: 'cluster-install-pending';
+          deviceSerial: string;
+          installerVersion: string;
+          diagnostic: string | null;
+      }
     | {
           route: 'current-operation';
           deviceSerial: string;

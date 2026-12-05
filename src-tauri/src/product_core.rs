@@ -1030,9 +1030,23 @@ pub struct VerifiedProduct<S: ArtifactSource> {
     pub manifest: Manifest,
     manifest_bytes: Vec<u8>,
     signature_bytes: Vec<u8>,
+    public_key: [u8; 32],
 }
 
 impl<S: ArtifactSource> VerifiedProduct<S> {
+    pub(crate) fn manifest_bytes(&self) -> &[u8] {
+        &self.manifest_bytes
+    }
+
+    #[cfg(all(feature = "emulator-driver", target_os = "macos", voboost_native_adb))]
+    pub(crate) fn manifest_signature(&self) -> &[u8] {
+        &self.signature_bytes
+    }
+
+    pub(crate) fn public_key(&self) -> &[u8; 32] {
+        &self.public_key
+    }
+
     pub fn open(source: S, public_key: &[u8; 32]) -> Result<Self, String> {
         let manifest_bytes = read_bounded(
             source.open(MANIFEST_NAME)?,
@@ -1067,6 +1081,7 @@ impl<S: ArtifactSource> VerifiedProduct<S> {
             manifest,
             manifest_bytes,
             signature_bytes,
+            public_key: *public_key,
         };
         for artifact in &product.manifest.artifacts {
             product.verify_artifact(artifact)?;

@@ -12,151 +12,6 @@ use serde::{Deserialize, Serialize};
 #[path = "cluster_stock_intent.rs"]
 mod intent;
 
-pub(super) mod staging {
-    // QNX Neutrino <sys/statvfs.h>.
-    const ST_RDONLY: u64 = 0x01;
-    const ST_NOEXEC: u64 = 0x02;
-
-    pub(in crate::cluster_bootstrap) const METADATA: &[(&str, &[&str])] = &[
-        ("/", &["drwxrwxr-x", "drwxr-xr-x"]),
-        ("/bin", &["drwxr-xr-x"]),
-        ("/bin/df", &["-r-x------", "-r-xr-xr-x"]),
-        ("/bin/ls", &["-r-x------", "-r-xr-xr-x"]),
-        ("/scripts", &["drwxr-xr-x"]),
-        ("/scripts/startup_cluster.sh", &["-r-xr-xr-x", "-rwxr-xr-x"]),
-        ("/var", &["drwxrwxr-x"]),
-    ];
-    pub(in crate::cluster_bootstrap) fn metadata(bytes: &[u8]) -> Result<(), String> {
-        let invalid = || "QNX staging metadata rejected".to_string();
-        let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-        let mut lines = text.lines();
-        for &(path, modes) in METADATA {
-            let line = lines.next().ok_or_else(invalid)?;
-            let fields: Vec<_> = line.split_ascii_whitespace().collect();
-            let [inode, mode, links, "0", "0", size, _, _, _, name] = fields.as_slice() else {
-                return Err(invalid());
-            };
-            if *name != path
-                || !modes.contains(mode)
-                || inode.parse::<u64>().ok().filter(|n| *n > 0).is_none()
-                || size.parse::<u64>().ok().filter(|n| *n > 0).is_none()
-                || links
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|&n| if mode.starts_with('-') { n == 1 } else { n > 0 })
-                    .is_none()
-            {
-                return Err(invalid());
-            }
-        }
-        if lines.next().is_some() {
-            return Err(invalid());
-        }
-        Ok(())
-    }
-
-    #[derive(Debug, Eq, PartialEq)]
-    pub(in crate::cluster_bootstrap) struct Mount<'a> {
-        device: &'a str,
-        path: &'a str,
-        flags: u64,
-        names: &'a str,
-    }
-
-    impl Mount<'_> {
-        pub(in crate::cluster_bootstrap) fn is_readonly(&self) -> bool {
-            self.flags & ST_RDONLY != 0
-        }
-    }
-
-    fn mount_record(text: &str) -> Option<Mount<'_>> {
-        let mut lines = text.lines();
-        let heading: Vec<_> = lines.next()?.split_ascii_whitespace().collect();
-        let [device, path] = heading.as_slice() else {
-            return None;
-        };
-        let device_tail = device.strip_prefix("/dev/")?;
-        if device_tail.is_empty()
-            || device_tail.split('/').any(|part| {
-                part.is_empty()
-                    || matches!(part, "." | "..")
-                    || !part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-            })
-        {
-            return None;
-        }
-        lines.next()?.strip_prefix("    Blocks:")?;
-        lines.next()?.strip_prefix("    Files :")?;
-        if lines.next()? != "    Type  : qnx6" {
-            return None;
-        }
-        let (flags, names) = lines
-            .next()?
-            .strip_prefix("    Flags : ")?
-            .split_once(" [")?;
-        let names = names.strip_suffix(']')?;
-        if !(8..=16).contains(&flags.len())
-            || !flags.bytes().all(|b| b.is_ascii_hexdigit())
-            || !names
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b", -_".contains(&b))
-        {
-            return None;
-        }
-        if let Some(options) = lines.next() {
-            options.strip_prefix("    Option: ")?;
-            if lines.next().is_some() {
-                return None;
-            }
-        }
-        Some(Mount {
-            device,
-            path,
-            flags: u64::from_str_radix(flags, 16).ok()?,
-            names,
-        })
-    }
-
-    pub(in crate::cluster_bootstrap) fn root_mount(bytes: &[u8]) -> Result<Mount<'_>, String> {
-        let invalid = || "QNX staging root filesystem rejected".to_string();
-        let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-        let mount = mount_record(text).ok_or_else(invalid)?;
-        if mount.path != "/" || mount.flags & ST_NOEXEC != 0 {
-            return Err(invalid());
-        }
-        Ok(mount)
-    }
-
-    pub(in crate::cluster_bootstrap) fn var_mount(
-        bytes: &[u8],
-        root: &Mount<'_>,
-    ) -> Result<(), String> {
-        let invalid = || "QNX staging /var filesystem rejected".to_string();
-        let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-        let mut records = text.split("\n\n");
-        let var = records.next().and_then(mount_record).ok_or_else(invalid)?;
-        if var.device == root.device
-            || !matches!(var.path, "/var" | "/var/")
-            || var.flags & (ST_RDONLY | ST_NOEXEC) != 0
-            || var
-                .names
-                .split([',', ' '])
-                .any(|name| matches!(name, "rdonly" | "noexec" | "nocreat"))
-        {
-            return Err(invalid());
-        }
-        // QNX pathname resolution may list the OEM lower layer.
-        if let Some(lower) = records.next() {
-            if root_mount(lower.as_bytes())? != *root || records.next().is_some() {
-                return Err(invalid());
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum StockObservation {
     Absent,
@@ -225,6 +80,28 @@ pub(crate) fn observe_stock<S: ArtifactSource, T: Transport>(
     app_data: &std::path::Path,
     serial: &crate::device_core::DeviceSerial,
 ) -> Result<StockObservation, String> {
+    let (bytes, pending) = prepare_stock_observer(product, app_data, serial)?;
+    observe(transport, &bytes, &pending, nonce)
+}
+
+#[cfg(all(feature = "emulator-driver", target_os = "macos", voboost_native_adb))]
+pub(crate) fn observe_stock_for_candidate<S: ArtifactSource, T: Transport>(
+    product: &VerifiedProduct<S>,
+    transport: &mut T,
+    app_data: &std::path::Path,
+    serial: &crate::device_core::DeviceSerial,
+    signature: &str,
+) -> Result<StockObservation, String> {
+    let (bytes, pending) = prepare_stock_observer(product, app_data, serial)?;
+    observe_candidate(transport, &bytes, &pending, signature, nonce)
+}
+
+#[cfg(all(feature = "desktop", target_os = "macos", voboost_native_adb))]
+fn prepare_stock_observer<S: ArtifactSource>(
+    product: &VerifiedProduct<S>,
+    app_data: &std::path::Path,
+    serial: &crate::device_core::DeviceSerial,
+) -> Result<(Vec<u8>, intent::Intent), String> {
     if product.manifest.artifact("voboost-cluster-daemon")?.role != ArtifactRole::QnxDaemon {
         return Err("QNX stock observer helper role differs".into());
     }
@@ -232,11 +109,46 @@ pub(crate) fn observe_stock<S: ArtifactSource, T: Transport>(
     let (app_data, key) =
         crate::commands::device_lock::retain_stock_observer_state(app_data, serial.as_str())?;
     let pending = intent::Intent::open(&app_data, &key)?;
-    observe(transport, &bytes, &pending, nonce)
+    Ok((bytes, pending))
+}
+
+#[cfg(all(
+    unix,
+    any(
+        test,
+        all(feature = "emulator-driver", target_os = "macos", voboost_native_adb)
+    )
+))]
+fn observe_candidate<T: Transport>(
+    transport: &mut T,
+    bytes: &[u8],
+    pending: &intent::Intent,
+    signature: &str,
+    fresh_nonce: impl FnOnce() -> Result<String, String>,
+) -> Result<StockObservation, String> {
+    pending.require_candidate(signature)?;
+    let observation = observe_pending(transport, bytes, pending, || {
+        let nonce = fresh_nonce()?;
+        pending.bind_candidate(&nonce, signature)?;
+        Ok(nonce)
+    })?;
+    pending.clear_candidate()?;
+    Ok(observation)
 }
 
 #[cfg(unix)]
 fn observe<T: Transport>(
+    transport: &mut T,
+    helper_bytes: &[u8],
+    pending: &intent::Intent,
+    fresh_nonce: impl FnOnce() -> Result<String, String>,
+) -> Result<StockObservation, String> {
+    pending.require_ordinary()?;
+    observe_pending(transport, helper_bytes, pending, fresh_nonce)
+}
+
+#[cfg(unix)]
+fn observe_pending<T: Transport>(
     transport: &mut T,
     helper_bytes: &[u8],
     pending: &intent::Intent,
@@ -267,17 +179,18 @@ fn observe<T: Transport>(
     let challenge = fresh_nonce()?;
     pending.store(&challenge)?;
     let helper = format!("/var/voboost-stock-{challenge}");
-    let incomplete =
-        |step| format!("QNX stock observation {step}; temporary path {helper} may remain");
+    let incomplete = |step, cause| {
+        format!("QNX stock observation {step}: {cause}. Temporary path {helper} may remain")
+    };
     // The native upload uses exclusive, no-follow creation and byte readback.
     transport
         .upload(&helper, helper_bytes, 0o700)
-        .map_err(|_| incomplete("upload not acknowledged"))?;
+        .map_err(|cause| incomplete("upload not acknowledged", cause))?;
     // Keep the helper after an ambiguous launch. EOF is required before
     // attempting retirement, including when the observed report is invalid.
     let report = transport
         .launch_receipt(&helper, &[&helper, "observe-stock", &challenge])
-        .map_err(|_| incomplete("launch not acknowledged"))?;
+        .map_err(|cause| incomplete("launch not acknowledged", cause))?;
     retire_bootstrap_helper(transport, &helper, helper_bytes)?;
     pending.clear(&challenge)?;
     parse(&report, &challenge)
@@ -288,62 +201,6 @@ mod tests {
     use super::*;
 
     const CHALLENGE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn staging_requires_trusted_oem_paths_and_distinct_executable_var() {
-        let metadata = staging::METADATA
-            .iter()
-            .map(|(path, modes)| format!("1 {} 1 0 0 4096 Nov 09 06:59 {path}\n", modes[0]))
-            .collect::<String>();
-        staging::metadata(metadata.as_bytes()).unwrap();
-        for changed in [
-            metadata.replace("drwxrwxr-x", "drwxrwxrwx"),
-            metadata.replace("0 0 4096", "0 1 4096"),
-            metadata.replace("/scripts\n", "/scripts -> /log/scripts\n"),
-            metadata.replace("-r-x------ 1", "-r-x------ 2"),
-        ] {
-            assert!(staging::metadata(changed.as_bytes()).is_err());
-        }
-
-        let root = concat!(
-            "/dev/oem/hd0   /\n    Blocks:   262140 total     87799 avail   [4096-byte blocks]\n",
-            "    Files :     8192 total      7185 avail\n    Type  : qnx6\n",
-            "    Flags : 00000001 [rdonly]\n    Option: sync=optional,ro\n",
-        );
-        let var = concat!(
-            "/dev/ud/hd2   /var/\n    Blocks:     8188 total      4748 avail   [4096-byte blocks]\n",
-            "    Files :     1024 total       937 avail\n    Type  : qnx6\n",
-            "    Flags : 00000000 []\n    Option: sync=optional,sync=optional\n",
-        );
-        let root_mount = staging::root_mount(root.as_bytes()).unwrap();
-        assert!(root_mount.is_readonly());
-        let writable_root = root.replace("00000001 [rdonly]", "00000020 [noatime]");
-        let writable_mount = staging::root_mount(writable_root.as_bytes()).unwrap();
-        assert!(!writable_mount.is_readonly());
-        staging::var_mount(
-            format!("{var}\n{writable_root}").as_bytes(),
-            &writable_mount,
-        )
-        .unwrap();
-        assert!(staging::root_mount(
-            root.replace("00000001 [rdonly]", "00000002 [noexec]")
-                .as_bytes()
-        )
-        .is_err());
-        assert!(staging::root_mount(format!("{root}\n{root}").as_bytes()).is_err());
-        staging::var_mount(var.as_bytes(), &root_mount).unwrap();
-        staging::var_mount(format!("{var}\n{root}").as_bytes(), &root_mount).unwrap();
-        for changed in [
-            var.replace("00000000 []", "00000001 [rdonly]"),
-            var.replace("00000000 []", "00000002 [noexec]"),
-            var.replace("/dev/ud/hd2", "/dev/oem/hd0"),
-            var.replace("/var/", "/var/unsafe"),
-            var.replace("qnx6", "ram"),
-            format!("{var}\n{root}\n{root}"),
-        ] {
-            assert!(staging::var_mount(changed.as_bytes(), &root_mount).is_err());
-        }
-    }
 
     fn report(challenge: &str, state: &str, object: &str) -> Vec<u8> {
         let mut bytes = format!(
@@ -410,6 +267,7 @@ mod tests {
         removed: Vec<String>,
         protected: bool,
         fail_upload: bool,
+        fail_launch: bool,
         change_identity: bool,
         invalid_report: bool,
     }
@@ -423,6 +281,7 @@ mod tests {
                 removed: Vec::new(),
                 protected: true,
                 fail_upload: false,
+                fail_launch: false,
                 change_identity: false,
                 invalid_report: false,
             }
@@ -469,6 +328,9 @@ mod tests {
         fn launch_receipt(&mut self, path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
             let nonce = self.pending.load()?.unwrap();
             assert_eq!(args, [path, "observe-stock", nonce.as_str()]);
+            if self.fail_launch {
+                return Err("QNX launcher output read failed: TimedOut".into());
+            }
             if self.change_identity {
                 self.files.insert(path.into(), b"other!".to_vec());
             }
@@ -502,13 +364,15 @@ mod tests {
         let first_intent = fixture.pending();
         let mut first = StockTransport::new(&first_intent);
         first.fail_upload = true;
-        assert!(observe(
+        let error = observe(
             &mut first,
             b"helper",
             &first_intent,
-            || Ok(CHALLENGE.into())
+            || Ok(CHALLENGE.into()),
         )
-        .is_err());
+        .unwrap_err();
+        assert!(error.contains("upload not acknowledged"), "{error}");
+        assert!(error.contains("interrupted upload"), "{error}");
 
         let retry_intent = fixture.pending();
         let old_path = format!("/var/voboost-stock-{CHALLENGE}");
@@ -536,6 +400,150 @@ mod tests {
         );
         assert!(retry_intent.load().unwrap().is_none());
         assert!(retry.files.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_host_qnx_stock_observation_requires_the_exact_candidate() {
+        let fixture = IntentFixture::new();
+        let pending = fixture.pending();
+        let original_signature = "ab".repeat(64);
+        let alternate_signature = "cd".repeat(64);
+        let mut first = StockTransport::new(&pending);
+        first.fail_upload = true;
+        let error = observe_candidate(&mut first, b"helper", &pending, &original_signature, || {
+            Ok(CHALLENGE.into())
+        })
+        .unwrap_err();
+        assert!(error.contains("upload not acknowledged"), "{error}");
+        assert_eq!(pending.load().unwrap().as_deref(), Some(CHALLENGE));
+
+        let resumed = fixture.pending();
+        let mut retry = StockTransport::new(&resumed);
+        retry.files = first.files;
+        let old_path = format!("/var/voboost-stock-{CHALLENGE}");
+        assert_eq!(retry.files[&old_path], b"hel");
+        let error = observe_candidate(
+            &mut retry,
+            b"helper",
+            &resumed,
+            &alternate_signature,
+            || panic!("the alternate candidate cannot issue a new observation"),
+        )
+        .unwrap_err();
+        assert!(error.contains("exact original signed candidate"), "{error}");
+        assert!(retry.removed.is_empty());
+        assert_eq!(resumed.load().unwrap().as_deref(), Some(CHALLENGE));
+
+        let next = "a".repeat(64);
+        assert_eq!(
+            observe_candidate(&mut retry, b"helper", &resumed, &original_signature, || Ok(
+                next.clone()
+            ))
+            .unwrap(),
+            StockObservation::Absent
+        );
+        assert_eq!(
+            retry.removed,
+            [old_path, format!("/var/voboost-stock-{next}")]
+        );
+        assert!(retry.files.is_empty());
+        assert!(resumed.load().unwrap().is_none());
+        assert!(!fixture
+            .0
+            .join("qnx-stock-observer")
+            .join(format!("{CHALLENGE}.candidate"))
+            .exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_qnx_stock_observation_preserves_an_unbound_ordinary_installer_intent() {
+        let fixture = IntentFixture::new();
+        let pending = fixture.pending();
+        pending.store(CHALLENGE).unwrap();
+        let mut transport = StockTransport::new(&pending);
+        assert!(observe_candidate(
+            &mut transport,
+            b"helper",
+            &pending,
+            &"ab".repeat(64),
+            || { panic!("the ordinary installer intent has no verified host candidate") }
+        )
+        .is_err());
+        assert_eq!(pending.load().unwrap().as_deref(), Some(CHALLENGE));
+        assert!(transport.removed.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_observer_preserves_an_interrupted_host_candidate() {
+        let fixture = IntentFixture::new();
+        let pending = fixture.pending();
+        let mut transport = StockTransport::new(&pending);
+        transport.fail_upload = true;
+        assert!(observe_candidate(
+            &mut transport,
+            b"helper",
+            &pending,
+            &"ab".repeat(64),
+            || Ok(CHALLENGE.into())
+        )
+        .is_err());
+
+        let old_path = format!("/var/voboost-stock-{CHALLENGE}");
+        transport.fail_upload = false;
+        let error = observe(&mut transport, b"helper", &pending, || Ok("a".repeat(64)))
+            .expect_err("ordinary observer adopted a host candidate");
+        assert!(error.contains("exact original signed candidate"), "{error}");
+        assert_eq!(transport.files[&old_path], b"hel");
+        assert!(transport.removed.is_empty());
+        assert_eq!(pending.load().unwrap().as_deref(), Some(CHALLENGE));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_host_binding_does_not_block_an_ordinary_retry() {
+        let fixture = IntentFixture::new();
+        let pending = fixture.pending();
+        pending.bind_candidate(CHALLENGE, &"ab".repeat(64)).unwrap();
+        let mut transport = StockTransport::new(&pending);
+        let ordinary_nonce = "a".repeat(64);
+        transport.fail_upload = true;
+        assert!(observe(&mut transport, b"helper", &pending, || Ok(
+            ordinary_nonce.clone()
+        ))
+        .is_err());
+        assert_eq!(
+            pending.load().unwrap().as_deref(),
+            Some(ordinary_nonce.as_str())
+        );
+
+        transport.fail_upload = false;
+        assert_eq!(
+            observe(&mut transport, b"helper", &pending, || Ok("b".repeat(64))).unwrap(),
+            StockObservation::Absent
+        );
+        assert!(pending.load().unwrap().is_none());
+        assert!(transport.files.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_read_failure_keeps_the_transport_cause_and_recovery_intent() {
+        let fixture = IntentFixture::new();
+        let pending = fixture.pending();
+        let mut transport = StockTransport::new(&pending);
+        transport.fail_launch = true;
+        let error =
+            observe(&mut transport, b"helper", &pending, || Ok(CHALLENGE.into())).unwrap_err();
+        assert!(error.contains("launch not acknowledged"), "{error}");
+        assert!(
+            error.contains("QNX launcher output read failed: TimedOut"),
+            "{error}"
+        );
+        assert_eq!(pending.load().unwrap().as_deref(), Some(CHALLENGE));
+        assert!(transport.removed.is_empty());
     }
 
     #[cfg(unix)]

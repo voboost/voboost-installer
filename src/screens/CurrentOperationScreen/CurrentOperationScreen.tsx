@@ -18,6 +18,10 @@ export function CurrentOperationScreen({ inspection, onRefresh }: CurrentOperati
     const { t } = useTranslation();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [partialInspection, setPartialInspection] = useState<
+        CurrentOperationScreenProps['inspection'] | null
+    >(null);
+    const partialRemoval = partialInspection === inspection;
     const failed = inspection.operation.outcome === 'failed';
 
     useEffect(() => {
@@ -40,12 +44,16 @@ export function CurrentOperationScreen({ inspection, onRefresh }: CurrentOperati
             // The failed snapshot owns the retry identity: the backend must
             // re-read the same transaction and sequence before admission, so a
             // foreign operation that replaced the report cannot be retried.
-            await retryCurrentOperation(
+            const outcome = await retryCurrentOperation(
                 inspection.deviceSerial,
                 inspection.operation.operation,
                 inspection.operation.transactionId,
                 inspection.operation.statusSequence
             );
+            if (outcome?.state === 'partial') {
+                setPartialInspection(inspection);
+                return;
+            }
             await onRefresh();
         } catch (failure) {
             setError(failure instanceof Error ? failure.message : String(failure));
@@ -79,14 +87,16 @@ export function CurrentOperationScreen({ inspection, onRefresh }: CurrentOperati
                                 }
                             />
                         </div>
-                        {failed && inspection.operation.retryAvailable && (
+                        {(partialRemoval || (failed && inspection.operation.retryAvailable)) && (
                             <Button
                                 appearance="primary"
                                 size="large"
-                                onClick={retry}
+                                onClick={partialRemoval ? () => void onRefresh() : retry}
                                 disabled={busy}
                             >
-                                {busy ? t('common.retrying') : t('common.retry')}
+                                {partialRemoval
+                                    ? t('inspection.retry')
+                                    : t(busy ? 'common.retrying' : 'common.retry')}
                             </Button>
                         )}
                     </div>
@@ -97,14 +107,23 @@ export function CurrentOperationScreen({ inspection, onRefresh }: CurrentOperati
                     <dl className="current-operation__facts">
                         <dt>{t('operation.kind')}</dt>
                         <dd>{t(`operation.kinds.${inspection.operation.operation}`)}</dd>
-                        <dt>{t('operation.phase')}</dt>
-                        <dd>{inspection.operation.phase}</dd>
-                        <dt>{t('operation.state')}</dt>
-                        <dd>{t(`operation.outcomes.${inspection.operation.outcome}`)}</dd>
+                        {!partialRemoval && (
+                            <>
+                                <dt>{t('operation.phase')}</dt>
+                                <dd>{inspection.operation.phase}</dd>
+                                <dt>{t('operation.state')}</dt>
+                                <dd>{t(`operation.outcomes.${inspection.operation.outcome}`)}</dd>
+                            </>
+                        )}
                         <dt>{t('management.device')}</dt>
                         <dd>{inspection.deviceSerial}</dd>
                     </dl>
-                    {inspection.operation.errorMessage && (
+                    {partialRemoval && (
+                        <MessageBar intent="warning">
+                            <MessageBarBody>{t('uninstall.partial')}</MessageBarBody>
+                        </MessageBar>
+                    )}
+                    {!partialRemoval && inspection.operation.errorMessage && (
                         <MessageBar intent="error">
                             <MessageBarBody>
                                 {inspection.operation.errorCode
@@ -114,7 +133,7 @@ export function CurrentOperationScreen({ inspection, onRefresh }: CurrentOperati
                             </MessageBarBody>
                         </MessageBar>
                     )}
-                    {failed && !inspection.operation.retryAvailable && (
+                    {!partialRemoval && failed && !inspection.operation.retryAvailable && (
                         <MessageBar intent="warning">
                             <MessageBarBody>{t('operation.retryUnavailable')}</MessageBarBody>
                         </MessageBar>
