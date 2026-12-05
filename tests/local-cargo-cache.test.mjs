@@ -26,7 +26,7 @@ test('two architectures rebuild resources each run; cache survives success and f
  put(path.join(repo,'scripts/bundle-macos-icon.sh'),fs.readFileSync(new URL('../scripts/bundle-macos-icon.sh',import.meta.url),'utf8'));
  put(path.join(repo,'src-tauri/icons/icon.icns'),fs.readFileSync(new URL('../src-tauri/icons/icon.icns',import.meta.url)));
  // Keep this cache fixture independent of source binding, covered by source-build-guard.test.ts.
- put(path.join(repo,'src/build/corresponding-source.ts'),`const fs = require('node:fs');
+ put(path.join(repo,'src/build/source-inputs.ts'),`const fs = require('node:fs');
 const [command, repository, snapshot] = process.argv.slice(2);
 if (!repository || !snapshot) throw new Error('Missing source guard fixture arguments');
 if (command === 'snapshot-installer') fs.writeFileSync(snapshot, 'cache fixture source inputs\\n', { flag: 'wx' });
