@@ -7,5 +7,3 @@ ADB binaries and ADB-LICENSE.txt in src-tauri/resources/adb retain their origina
 LSPlant, nested dex_builder/parallel_hashmap, libsepol, Dobby, yyjson, LLVM and Rust runtime notices travel with the product. See ../voboost-inject/THIRD_PARTY.md for pinned sources, the verified DexBuilder LGPLv3 relicensing history, TweetNaCl public-domain provenance and remaining source/relink/install gates. The exact readable notice bytes are verified by src/build/readable-licenses.ts; provenance is in src/build/license-provenance.json.
 
 Original source-generated instruction drawings are Voboost materials. Screenshots depicting OEM interfaces retain the rights in those depicted third-party interfaces; Voboost MIT does not relicense them. Installation authorization concerns the owner's requested device changes and does not restrict MIT copyright permissions.
-
-Logo assets sourced from voboost-logo are outside this repository’s MIT grant and retain the license supplied with those assets. The logo licensing decision is separate from the current code migration.
