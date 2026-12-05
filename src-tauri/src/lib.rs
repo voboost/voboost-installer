@@ -1576,22 +1576,42 @@ mod command_boundary_tests {
         let fresh_install = install.split("let mut start =").nth(1).unwrap();
         assert!(
             fresh_install.find("run_device_workflow").unwrap()
-                < fresh_install.find("wait_until_ready").unwrap()
+                < fresh_install.find("finish_install_readiness").unwrap()
         );
-        assert!(install.contains("Some(product.release_identity())"));
+        let readiness = source
+            .split("async fn finish_install_readiness(")
+            .nth(1)
+            .unwrap()
+            .split("async fn completed_install_with")
+            .next()
+            .unwrap();
+        assert!(
+            readiness
+                .find("device_workflow::wait_for_cluster_install")
+                .expect("wait for the autonomous cluster install before application readiness")
+                < readiness.find("wait_until_ready").unwrap()
+        );
+        assert!(readiness.contains("Some(product.release_identity())"));
 
         let update = source
-            .split("pub async fn run_update(")
+            .split("async fn update_selected(")
             .nth(1)
-            .and_then(|tail| tail.split("pub async fn run_install(").next())
-            .expect("desktop update implementation");
+            .and_then(|tail| tail.split("#[tauri::command]").next())
+            .expect("shared desktop update implementation");
         assert!(
-            update.contains("apply_existing_product(&app, &serial, &product, &transaction, false)")
+            update.contains("apply_existing_product(app, serial, &product, &transaction, false)")
         );
         assert!(
             update.find("apply_existing_product").unwrap()
                 < update.find("wait_until_ready").unwrap()
         );
+        for (entry, next) in [
+            ("pub async fn run_device_update(", "pub async fn run_update("),
+            ("pub async fn run_update(", "pub async fn run_install("),
+        ] {
+            let route = source.split(entry).nth(1).unwrap().split(next).next().unwrap();
+            assert!(route.contains("update_selected(&app, &serial).await"));
+        }
 
         let restore = source
             .split("pub async fn run_device_restore(")
