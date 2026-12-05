@@ -2,6 +2,15 @@
 
 #[path = "launcher_page.rs"]
 mod launcher_page;
+#[cfg(feature = "emulator-driver")]
+#[path = "emulator_android_stock.rs"]
+mod android_stock;
+#[cfg(feature = "emulator-driver")]
+#[path = "emulator_owner_log.rs"]
+mod owner_log;
+#[cfg(all(feature = "emulator-driver", target_os = "macos", voboost_native_adb))]
+#[path = "emulator_qnx_stock.rs"]
+mod qnx_stock;
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
@@ -419,7 +428,88 @@ impl Drop for FixtureSnapshot {
 }
 // The test fixture has an uncompressed binary manifest. Inspect its real XML nodes,
 // not a filename, digest, or a package-like string elsewhere in the APK.
-fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
+struct FixtureApk {
+    package: &'static str,
+    basename: &'static str,
+    label: &'static str,
+    activity: &'static str,
+    media: bool,
+}
+
+fn fixture_identity(package: &str) -> Option<FixtureApk> {
+    let (package, basename, label, activity, media) = match package {
+        "ru.voboost.tests.launcherfixture" => (
+            "ru.voboost.tests.launcherfixture",
+            "voboost-launcher-fixture.apk",
+            "Voboost Fixture",
+            ".MainActivity",
+            false,
+        ),
+        #[cfg(feature = "emulator-driver")]
+        "ru.voboost.tests.mediafixture.alpha" => (
+            "ru.voboost.tests.mediafixture.alpha",
+            "voboost-media-alpha.apk",
+            "Voboost Media Alpha",
+            "ru.voboost.tests.mediafixture.MediaActivity",
+            true,
+        ),
+        #[cfg(feature = "emulator-driver")]
+        "ru.voboost.tests.mediafixture.bravo" => (
+            "ru.voboost.tests.mediafixture.bravo",
+            "voboost-media-bravo.apk",
+            "Voboost Media Bravo",
+            "ru.voboost.tests.mediafixture.MediaActivity",
+            true,
+        ),
+        _ => return None,
+    };
+    Some(FixtureApk {
+        package,
+        basename,
+        label,
+        activity,
+        media,
+    })
+}
+
+pub(crate) struct FixtureInstall {
+    package: &'static str,
+    bytes: Vec<u8>,
+}
+
+impl FixtureInstall {
+    fn validate(bytes: Vec<u8>, package: &str) -> Result<Self, String> {
+        let fixture = fixture_identity(package).ok_or("unknown fixture package")?;
+        fixture_apk(&bytes, &fixture)?;
+        Ok(Self {
+            package: fixture.package,
+            bytes,
+        })
+    }
+
+    pub(crate) fn into_command(self, serial: &DeviceSerial) -> (Vec<String>, Vec<u8>) {
+        let size = self.bytes.len().to_string();
+        let args = [
+            "-s",
+            serial.as_str(),
+            "shell",
+            "-T",
+            "pm",
+            "install",
+            "-R",
+            "--pkg",
+            self.package,
+            "-S",
+            &size,
+            // Android 9 otherwise parses the stdin operand as an option.
+            "--",
+            "-",
+        ];
+        (args.into_iter().map(str::to_owned).collect(), self.bytes)
+    }
+}
+
+fn fixture_apk(bytes: &[u8], fixture: &FixtureApk) -> Result<(), String> {
     fn u16_at(b: &[u8], p: usize) -> Result<usize, String> {
         Ok(u16::from_le_bytes(
             b.get(p..p + 2)
@@ -527,6 +617,13 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
     let mut activity = false;
     let mut main = false;
     let mut launcher = false;
+    let mut service = false;
+    let mut media_action = false;
+    let mut exported = [false; 2];
+    let mut sdk = [false; 2];
+    let mut backup_disabled = false;
+    let mut tree = Vec::new();
+    let mut resource_ids = Vec::new();
     while at < xml.len() {
         let kind = u16_at(xml, at)?;
         let header = u16_at(xml, at + 2)?;
@@ -540,13 +637,13 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
             }
             let count = u32_at(xml, at + 8)?;
             let start = u32_at(xml, at + 20)?;
-            if count > 128 {
+            if count > 128 || fixture.media && (start < 28 + count * 4 || start >= size) {
                 return Err("fixture string pool bounds".into());
             }
             for i in 0..count {
                 let p = at + start + u32_at(xml, at + 28 + i * 4)?;
                 let n = u16_at(xml, p)?;
-                if n > 512 {
+                if n > 512 || fixture.media && p + 4 + n * 2 > at + size {
                     return Err("fixture string bounds".into());
                 }
                 let raw = xml
@@ -564,7 +661,14 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
                     .map_err(|_| "fixture UTF16")?,
                 );
             }
-        } else if kind == 0x102 {
+        } else if fixture.media && kind == 0x180 {
+            if header != 8 || (size - header) % 4 != 0 || !resource_ids.is_empty() {
+                return Err("media fixture resource map differs".into());
+            }
+            for offset in (at + header..at + size).step_by(4) {
+                resource_ids.push(u32_at(xml, offset)?);
+            }
+        } else if kind == 0x102 || fixture.media && kind == 0x103 {
             let text = |index: usize| {
                 strings
                     .get(index)
@@ -572,6 +676,19 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
                     .ok_or_else(|| "fixture string index".to_string())
             };
             let tag = text(u32_at(xml, at + 20)?)?;
+            if fixture.media {
+                if header != 16 || size < 24 || u32_at(xml, at + 16)? != 0xffffffff {
+                    return Err("media fixture element frame differs".into());
+                }
+                tree.push((kind == 0x102, tag.to_owned()));
+                if kind == 0x103 {
+                    if size != 24 {
+                        return Err("media fixture closing element frame differs".into());
+                    }
+                    at += size;
+                    continue;
+                }
+            }
             if ![
                 "manifest",
                 "uses-sdk",
@@ -582,32 +699,91 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
                 "category",
             ]
             .contains(&tag)
+                && !(fixture.media && tag == "service")
             {
                 return Err("fixture contains an undeclared component or permission".into());
             }
+            let media_filter = fixture.media && tags.iter().any(|parent| parent == "service");
             tags.push(tag.to_owned());
             let attr_start = u16_at(xml, at + 24)?;
             let attr_size = u16_at(xml, at + 26)?;
             let count = u16_at(xml, at + 28)?;
-            if attr_size != 20 || count > 16 {
+            if attr_size != 20
+                || count > 16
+                || fixture.media && (attr_start != 20 || size != 36 + count * 20)
+            {
                 return Err("fixture attributes bounds".into());
             }
+            let mut seen = std::collections::BTreeSet::new();
             for i in 0..count {
                 let p = at + 16 + attr_start + i * attr_size;
                 if p + 20 > at + size {
                     return Err("fixture attribute range".into());
                 }
-                let key = text(u32_at(xml, p + 4)?)?;
+                let index = u32_at(xml, p + 4)?;
+                let key = text(index)?;
                 let raw = u32_at(xml, p + 8)?;
                 let value = if raw == 0xffffffff { "" } else { text(raw)? };
-                match (tag, key) {
-                    ("manifest", "package") => {
-                        package = value == "ru.voboost.tests.launcherfixture"
+                if fixture.media {
+                    let namespace = u32_at(xml, p)?;
+                    let resource = resource_ids.get(index).copied().unwrap_or(0);
+                    let expected = match key {
+                        "versionCode" => 0x0101021b,
+                        "versionName" => 0x0101021c,
+                        "compileSdkVersion" => 0x01010572,
+                        "compileSdkVersionCodename" => 0x01010573,
+                        "minSdkVersion" => 0x0101020c,
+                        "targetSdkVersion" => 0x01010270,
+                        "theme" => 0x01010000,
+                        "label" => 0x01010001,
+                        "icon" => 0x01010002,
+                        "allowBackup" => 0x01010280,
+                        "name" => 0x01010003,
+                        "exported" => 0x01010010,
+                        _ => 0,
+                    };
+                    if resource != expected
+                        || !seen.insert(key)
+                        || (if expected == 0 {
+                            namespace != 0xffffffff
+                        } else {
+                            text(namespace)? != "http://schemas.android.com/apk/res/android"
+                        })
+                        || u16_at(xml, p + 12)? != 8
+                        || xml.get(p + 14) != Some(&0)
+                    {
+                        return Err("media fixture attribute identity differs".into());
                     }
-                    ("application", "label") => label = value == "Voboost Fixture",
-                    ("activity", "name") => activity = value == ".MainActivity",
+                    if matches!(key, "package" | "label" | "name")
+                        && (xml.get(p + 15) != Some(&3) || u32_at(xml, p + 16)? != raw)
+                    {
+                        return Err("media fixture typed string differs".into());
+                    }
+                }
+                match (tag, key) {
+                    ("manifest", "package") => package = value == fixture.package,
+                    ("application", "label") => label = value == fixture.label,
+                    ("activity", "name") => activity = value == fixture.activity,
+                    ("service", "name") if fixture.media => {
+                        service = value == "ru.voboost.tests.mediafixture.MediaBrowser";
+                    }
+                    ("action", "name") if media_filter => {
+                        media_action = value == "android.media.browse.MediaBrowserService";
+                    }
                     ("action", "name") => main = value == "android.intent.action.MAIN",
                     ("category", "name") => launcher = value == "android.intent.category.LAUNCHER",
+                    ("activity" | "service", "exported") if fixture.media => {
+                        exported[usize::from(tag == "service")] =
+                            xml.get(p + 15) == Some(&0x12) && u32_at(xml, p + 16)? == 0xffffffff;
+                    }
+                    ("application", "allowBackup") if fixture.media => {
+                        backup_disabled =
+                            xml.get(p + 15) == Some(&0x12) && u32_at(xml, p + 16)? == 0;
+                    }
+                    ("uses-sdk", "minSdkVersion" | "targetSdkVersion") if fixture.media => {
+                        sdk[usize::from(key == "targetSdkVersion")] =
+                            xml.get(p + 15) == Some(&0x10) && u32_at(xml, p + 16)? == 28;
+                    }
                     (
                         "manifest",
                         "versionCode"
@@ -628,6 +804,48 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
         }
         at += size;
     }
+    if fixture.media {
+        let expected = [
+            (true, "manifest"),
+            (true, "uses-sdk"),
+            (false, "uses-sdk"),
+            (true, "application"),
+            (true, "activity"),
+            (true, "intent-filter"),
+            (true, "action"),
+            (false, "action"),
+            (true, "category"),
+            (false, "category"),
+            (false, "intent-filter"),
+            (false, "activity"),
+            (true, "service"),
+            (true, "intent-filter"),
+            (true, "action"),
+            (false, "action"),
+            (false, "intent-filter"),
+            (false, "service"),
+            (false, "application"),
+            (false, "manifest"),
+        ];
+        if !tree
+            .iter()
+            .map(|(open, tag)| (*open, tag.as_str()))
+            .eq(expected)
+            || !(package
+                && label
+                && activity
+                && main
+                && launcher
+                && service
+                && media_action
+                && exported == [true, true]
+                && sdk == [true, true]
+                && backup_disabled)
+        {
+            return Err("media fixture manifest identity differs".into());
+        }
+        return Ok(());
+    }
     if tags
         != [
             "manifest",
@@ -643,6 +861,14 @@ fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
         return Err("fixture manifest identity differs".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn launcher_fixture_apk(bytes: &[u8]) -> Result<(), String> {
+    fixture_apk(
+        bytes,
+        &fixture_identity("ru.voboost.tests.launcherfixture").unwrap(),
+    )
 }
 
 #[cfg(test)]
@@ -790,7 +1016,17 @@ mod launcher_fixture_tests {
             package: "ru.voboost.tests.launcherfixture".into(),
         };
         assert!(request.validate().is_ok());
-        assert_eq!(request.args(), vec!["install".to_string(), apk.clone()]);
+        assert!(
+            request.args().is_empty(),
+            "installation requires validated stdin"
+        );
+        assert_eq!(
+            Request::RemoveFixture {
+                package: "ru.voboost.tests.launcherfixture".into()
+            }
+            .args(),
+            ["shell", "-T", "pm", "uninstall", "ru.voboost.tests.launcherfixture"]
+        );
         assert!(Request::InstallFixture {
             apk: apk.clone(),
             package: "foreign.package".into()
@@ -805,8 +1041,68 @@ mod launcher_fixture_tests {
         assert!(serde_json::from_value::<Request>(serde_json::json!({"action":"install-fixture","apk":apk,"package":"ru.voboost.tests.launcherfixture","sha256":"obsolete"})).is_err());
     }
     #[test]
+    fn media_fixture_request_matches_package_to_basename_only_in_the_test_driver() {
+        let alpha = "ru.voboost.tests.mediafixture.alpha";
+        let bravo = "ru.voboost.tests.mediafixture.bravo";
+        for (file, package) in [
+            ("voboost-media-alpha.apk", alpha),
+            ("voboost-media-bravo.apk", bravo),
+        ] {
+            let apk = format!("/owned/{file}");
+            assert_eq!(
+                Request::InstallFixture {
+                    apk,
+                    package: package.into()
+                }
+                .validate()
+                .is_ok(),
+                cfg!(feature = "emulator-driver")
+            );
+            assert_eq!(
+                Request::RemoveFixture {
+                    package: package.into()
+                }
+                .validate()
+                .is_ok(),
+                cfg!(feature = "emulator-driver")
+            );
+        }
+        assert!(Request::InstallFixture {
+            apk: "/owned/voboost-media-alpha.apk".into(),
+            package: bravo.into(),
+        }
+        .validate()
+        .is_err());
+        assert!(Request::RemoveFixture {
+            package: "ru.voboost.tests.mediafixture.other".into()
+        }
+        .validate()
+        .is_err());
+    }
+    #[test]
     fn own_manifest_admitted() {
         launcher_fixture_apk(&fixture("ru.voboost.tests.launcherfixture", false)).unwrap();
+    }
+    #[test]
+    fn transport_streams_only_retained_fixture_bytes_and_disables_replacement() {
+        use super::{DeviceSerial, FixtureInstall};
+
+        let package = "ru.voboost.tests.launcherfixture";
+        let bytes = fixture(package, false);
+        let size = bytes.len().to_string();
+        let serial = DeviceSerial::parse("emulator-5574".into()).unwrap();
+        let (args, input) = FixtureInstall::validate(bytes.clone(), package)
+            .unwrap()
+            .into_command(&serial);
+        assert_eq!(
+            args,
+            [
+                "-s", "emulator-5574", "shell", "-T", "pm", "install", "-R", "--pkg", package,
+                "-S", &size, "--", "-",
+            ]
+        );
+        assert_eq!(input, bytes);
+        assert!(FixtureInstall::validate(fixture("foreign.package", false), package).is_err());
     }
     #[test]
     fn foreign_package_and_extra_activity_rejected() {
@@ -893,6 +1189,10 @@ pub(crate) enum Request {
     AnrServerStack {},
     Inspect,
     BootObservation {},
+    #[cfg(feature = "emulator-driver")]
+    AndroidStock {},
+    #[cfg(feature = "emulator-driver")]
+    AndroidStockAfterReboot {},
     LocaleObservation {},
     ResidentStatus {},
     LauncherPageObserve {
@@ -901,6 +1201,13 @@ pub(crate) enum Request {
     },
     ObserveSettingsUninstall {},
     UninstallNormal {},
+    #[cfg(feature = "emulator-driver")]
+    #[serde(rename_all = "camelCase")]
+    QnxStock {
+        boot_id: String,
+        candidate_signature: String,
+        product_public_root: String,
+    },
     OpenSettings {},
     OpenVehicleSettings {},
     OpenNavigation {},
@@ -908,6 +1215,8 @@ pub(crate) enum Request {
     OpenPrimaryLauncher {},
     SecondaryCaptureProof {},
     FixtureState,
+    #[cfg(feature = "emulator-driver")]
+    MediaFixtureAdmission {},
     FixtureClassification {},
     PackageInventory {},
     PackageList {},
@@ -970,6 +1279,12 @@ pub(crate) enum Request {
     RemoveFixture {
         package: String,
     },
+    #[cfg(feature = "emulator-driver")]
+    #[serde(rename_all = "camelCase")]
+    OwnerLogExport {
+        boot_id: String,
+        directory: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -984,6 +1299,14 @@ pub(crate) enum Key {
 }
 
 impl Request {
+    fn media_fixture_admission(&self) -> bool {
+        #[cfg(feature = "emulator-driver")]
+        if matches!(self, Self::MediaFixtureAdmission {}) {
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn native_state_outage(&self) -> bool {
         matches!(
             self,
@@ -998,25 +1321,49 @@ impl Request {
         !matches!(self, Self::BootObservation {})
     }
 
+    fn exact_transport_wait(&self) -> Option<AdbOperation> {
+        (cfg!(feature = "emulator-driver")
+            && matches!(self, Self::BootObservation {} | Self::LocaleObservation {}))
+        .then_some(AdbOperation::WaitForDevice)
+    }
+
     fn observes_writer(&self) -> bool {
-        matches!(
+        #[cfg(feature = "emulator-driver")]
+        if matches!(
             self,
-            Self::InstallAcceptance { .. }
-                | Self::Inspect
-                | Self::BootObservation {}
-                | Self::LocaleObservation {}
-                | Self::FixtureState
-                | Self::FixtureClassification {}
-                | Self::PackageInventory {}
-                | Self::PackageList {}
-                | Self::ResidentStatus {}
-                | Self::LauncherPageObserve { .. }
-                | Self::Snapshot
-                | Self::Screenshot { .. }
-                | Self::SecondaryCaptureProof {}
-                | Self::ObserveSettingsUninstall {}
-                | Self::FaultWindow { .. }
-        )
+            Self::AndroidStock {} | Self::AndroidStockAfterReboot {} | Self::OwnerLogExport { .. }
+        ) {
+            return true;
+        }
+        self.media_fixture_admission()
+            || matches!(
+                self,
+                Self::InstallAcceptance { .. }
+                    | Self::Inspect
+                    | Self::BootObservation {}
+                    | Self::LocaleObservation {}
+                    | Self::FixtureState
+                    | Self::FixtureClassification {}
+                    | Self::PackageInventory {}
+                    | Self::PackageList {}
+                    | Self::ResidentStatus {}
+                    | Self::LauncherPageObserve { .. }
+                    | Self::Snapshot
+                    | Self::Screenshot { .. }
+                    | Self::SecondaryCaptureProof {}
+                    | Self::ObserveSettingsUninstall {}
+                    | Self::FaultWindow { .. }
+            )
+    }
+
+    fn prepares_device(&self) -> bool {
+        #[cfg(feature = "emulator-driver")]
+        if matches!(self, Self::QnxStock { .. }) {
+            return false;
+        }
+        // The packaged CLI owns the transaction and takes the device lock itself.
+        !self.observes_writer()
+            && !(cfg!(feature = "emulator-driver") && matches!(self, Self::UninstallNormal {}))
     }
 
     fn vendor_agree(&self) -> bool {
@@ -1116,6 +1463,21 @@ impl Request {
         }
         let point = |x: u16, y: u16| x < 4096 && y < 4096;
         let valid = match self {
+            #[cfg(feature = "emulator-driver")]
+            Self::QnxStock {
+                boot_id,
+                candidate_signature,
+                product_public_root,
+            } => {
+                canonical_boot(boot_id)
+                    && candidate_signature.len() == 128
+                    && candidate_signature
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && product_public_root.len() <= 4096
+                    && !product_public_root.chars().any(char::is_control)
+                    && Path::new(product_public_root).is_absolute()
+            }
             Self::LauncherPageObserve { request_id } => launcher_page::hash(request_id),
             Self::InstallAcceptance {
                 transaction_id,
@@ -1185,12 +1547,18 @@ impl Request {
             }
             Self::InstallFixture { apk, package } => {
                 Path::new(apk).is_absolute()
-                    && apk.ends_with(".apk")
                     && !apk.chars().any(char::is_control)
-                    && apk.ends_with("/voboost-launcher-fixture.apk")
-                    && package == "ru.voboost.tests.launcherfixture"
+                    && fixture_identity(package).is_some_and(|fixture| {
+                        apk.ends_with(fixture.basename)
+                            && Path::new(apk).file_name()
+                                == Some(std::ffi::OsStr::new(fixture.basename))
+                    })
             }
-            Self::RemoveFixture { package } => package == "ru.voboost.tests.launcherfixture",
+            Self::RemoveFixture { package } => fixture_identity(package).is_some(),
+            #[cfg(feature = "emulator-driver")]
+            Self::OwnerLogExport { boot_id, directory } => {
+                canonical_boot(boot_id) && owner_log::directory_name(directory)
+            }
             Self::Snapshot
             | Self::AnrServerStack {}
             | Self::FixtureClassification {}
@@ -1255,9 +1623,13 @@ impl Request {
                     .replace("ru.voboost.installer.observation.Main;;", "ru.voboost.installer.observation.Main package-inventory;;"),
             ],
             Self::ObserveSettingsUninstall {} | Self::UninstallNormal {} => panic!("coordinator-only acceptance action"),
+            #[cfg(feature = "emulator-driver")]
+            Self::QnxStock { .. } => panic!("coordinator-only acceptance action"),
             Self::PackageList {} => words(&["shell", "-T", "sh", "-c", PACKAGE_LIST]),
             Self::Inspect => words(&["exec-out", "sh", "-c", INSPECT]),
             Self::BootObservation {} => words(&["shell", "-T", "sh", "-c", BOOT_OBSERVATION]),
+            #[cfg(feature = "emulator-driver")]
+            Self::AndroidStock {} | Self::AndroidStockAfterReboot {} => panic!("coordinator-only acceptance action"),
             Self::LocaleObservation {} => words(&["shell", "-T", "sh", "-c", LOCALE_OBSERVATION]),
             Self::LauncherPageObserve { request_id } => vec!["shell".into(), "-T".into(), "/data/voboost/voboost-inject".into(), "--observe-launcher-page".into(), request_id.clone()],
             Self::ResidentStatus {} => words(&["shell", "-T", "sh", "-c", RESIDENT_STATUS]),
@@ -1295,6 +1667,8 @@ impl Request {
             Self::SecondaryCaptureProof {} => { let mut args = words(&["shell", "-T", "sh", "-c"]); args.push(secondary_capture_proof_script()); args },
             Self::OpenSecondaryLauncher {} => words(&["shell", "-T", "sh", "-c", OPEN_SECONDARY_LAUNCHER]),
             Self::FixtureState => words(&["shell", "-T", "sh", "-c", FIXTURE_STATE]),
+            #[cfg(feature = "emulator-driver")]
+            Self::MediaFixtureAdmission {} => Vec::new(),
             Self::Screenshot { display: Display::Primary, .. } => words(&["exec-out", "screencap", "-p"]),
             Self::Screenshot { display: Display::Secondary, .. } => words(&["exec-out", "screencap", "-d", "1", "-p"]),
             Self::Tap { x, y, expected_window, expected_target } | Self::TboxBurst { x, y, expected_window, expected_target } =>
@@ -1322,8 +1696,10 @@ impl Request {
                 value.replace(' ', "%s"),
             ],
             Self::Reboot => words(&["reboot"]),
-            Self::InstallFixture { apk, .. } => vec!["install".into(), apk.clone()],
-            Self::RemoveFixture { package } => vec!["uninstall".into(), package.clone()],
+            Self::InstallFixture { .. } => Vec::new(),
+            Self::RemoveFixture { package } => words(&["shell", "-T", "pm", "uninstall", package]),
+            #[cfg(feature = "emulator-driver")]
+            Self::OwnerLogExport { .. } => words(&["shell", "-T", "/data/voboost/voboost-daemon", "--logs"]),
         }
     }
 }
@@ -1720,19 +2096,18 @@ fn fault_terminal(request: &Request, output: &str) -> Result<FaultBody, String> 
 }
 
 pub(crate) const IDENTITY: &str = "test \"$(getprop ro.kernel.qemu)\" = 1 && test \"$(getenforce)\" = Enforcing && printf 'voboost-emulator-enforcing-v1\\n'";
+const FIXTURE_PACKAGE: &str = "ru.voboost.tests.launcherfixture";
+const FIXTURE_INVENTORY_PREFIX: &str = "fixture-inventory-v1\nbootId=";
+const FIXTURE_INVENTORY_LIMIT: usize = FIXTURE_INVENTORY_PREFIX.len() + 37 + 4096;
+
 // The existing mutation coordinator supplies uid 0; this operation never changes su or policy.
 const FIXTURE_STATE: &str = r#"set -eu
 check() { test "$(getprop ro.kernel.qemu)" = 1 && test "$(id -u)" = 0 && test "$(getenforce)" = Enforcing && test "$(getprop sys.boot_completed)" = 1; }
 check || exit 73
 before=$(head -c 37 /proc/sys/kernel/random/boot_id)
-inventory=$(pm list packages ru.voboost.tests.launcherfixture 2>&1) || exit 73
-test "${#inventory}" -le 4096 || exit 73
-state=$(printf '%s\n' "$inventory" | LC_ALL=C awk '
-  NF { if ($0 !~ /^package:[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+$/ || seen[$0]++) { bad=1; exit 1 } if ($0 == "package:ru.voboost.tests.launcherfixture") present=1 }
-  END { if (!bad) print (present ? "present" : "absent"); exit bad }
-') || exit 73
+printf 'fixture-inventory-v1\nbootId=%s\n' "$before"
+cmd package list packages --user 0 ru.voboost.tests.launcherfixture || exit 73
 check && test "$(head -c 37 /proc/sys/kernel/random/boot_id)" = "$before" || exit 73
-printf 'fixture-state-v1\nbootId=%s\npackage=ru.voboost.tests.launcherfixture\nstate=%s\n' "$before" "$state"
 "#;
 
 fn fixture_classification_body(result: &adb::BinaryCommandResult) -> Result<String, String> {
@@ -1877,27 +2252,42 @@ fn fixture_state_body(result: &adb::BinaryCommandResult) -> Result<String, Strin
     if !result.success
         || result.exit_code != Some(0)
         || !result.stderr.is_empty()
-        || result.stdout.len() > 160
+        || result.stdout.len() > FIXTURE_INVENTORY_LIMIT
     {
         return Err("bounded package-manager fixture observation failed".into());
     }
     let body =
         std::str::from_utf8(&result.stdout).map_err(|_| "fixture observation is not UTF-8")?;
-    let lines: Vec<_> = body.lines().collect();
-    if lines.len() != 4
-        || lines[0] != "fixture-state-v1"
-        || lines[2] != "package=ru.voboost.tests.launcherfixture"
-        || !matches!(lines[3], "state=absent" | "state=present")
-        || !body.ends_with('\n')
-        || lines[1]
-            .strip_prefix("bootId=")
-            .is_none_or(|id| !canonical_boot(id))
-        || body.contains('\r')
-        || body.contains('\0')
-    {
-        return Err("fixture observation framing differs".into());
+    let invalid = "fixture observation framing differs";
+    let (boot, rows) = body
+        .strip_prefix(FIXTURE_INVENTORY_PREFIX)
+        .and_then(|inventory| inventory.split_once('\n'))
+        .filter(|(boot, _)| canonical_boot(boot))
+        .ok_or(invalid)?;
+    if !body.ends_with('\n') {
+        return Err(invalid.into());
     }
-    Ok(body.into())
+
+    let mut packages = std::collections::HashSet::new();
+    for row in rows.split_terminator('\n') {
+        let package = row.strip_prefix("package:").ok_or(invalid)?;
+        if !package.contains(FIXTURE_PACKAGE)
+            || !package.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+            || !packages.insert(package)
+        {
+            return Err(invalid.into());
+        }
+    }
+    let state = if packages.contains(FIXTURE_PACKAGE) {
+        "present"
+    } else {
+        "absent"
+    };
+    Ok(format!(
+        "fixture-state-v1\nbootId={boot}\npackage={FIXTURE_PACKAGE}\nstate={state}\n"
+    ))
 }
 
 const LOCALE_OBSERVATION: &str = r#"set -eu
@@ -2645,18 +3035,24 @@ async fn execute(
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 64 * 1024 {
         return Err("unsafe acceptance request file".into());
     }
-    let mut request: Request = serde_json::from_slice(&read_input(path, 64 * 1024)?)
+    let request: Request = serde_json::from_slice(&read_input(path, 64 * 1024)?)
         .map_err(|e| format!("invalid acceptance request: {e}"))?;
     request.validate()?;
-    let serial = cli_runner::selected_device(app, Some(requested)).await?;
+    let serial = if let Some(wait) = request.exact_transport_wait() {
+        let serial = DeviceSerial::parse(requested)?;
+        checked(app, &serial, wait).await?;
+        serial
+    } else {
+        cli_runner::selected_device(app, Some(requested)).await?
+    };
     // Closed captures never provision root or change a running writer's lease.
     // BootObservation checks existing root itself and reports real enforcement;
     // all other requests still require the Enforcing attestations below.
-    let observes_writer = request.observes_writer();
-    let _lease = if observes_writer {
-        None
-    } else {
+    let prepares_device = request.prepares_device();
+    let _lease = if prepares_device {
         Some(cli_runner::acquire_device_lock(app, &serial)?)
+    } else {
+        None
     };
     if request.requires_enforcing()
         && checked(app, &serial, AdbOperation::EmulatorIdentity).await?
@@ -2664,7 +3060,7 @@ async fn execute(
     {
         return Err("emulator identity/Enforcing attestation differs before root".into());
     }
-    if !observes_writer {
+    if prepares_device {
         checked(app, &serial, AdbOperation::Root).await?;
         checked(app, &serial, AdbOperation::WaitForDevice).await?;
     }
@@ -2673,6 +3069,16 @@ async fn execute(
             != "voboost-emulator-enforcing-root-v1\n"
     {
         return Err("emulator root/Enforcing attestation differs".into());
+    }
+    #[cfg(feature = "emulator-driver")]
+    if let Request::OwnerLogExport { boot_id, directory } = &request {
+        let archive = owner_log::capture(app, &serial, &request, path, directory, boot_id).await?;
+        return Ok(json!({"schemaVersion":1,"serial":serial.as_str(),"body":archive}));
+    }
+    if request.media_fixture_admission() {
+        return Ok(
+            json!({"schemaVersion":1,"serial":serial.as_str(),"body":"voboost-media-fixture-admission-v1\n"}),
+        );
     }
     if request.native_state_outage() {
         let stream = std::sync::Arc::new(std::sync::Mutex::new(NativeOutageStream::new(
@@ -2742,6 +3148,39 @@ async fn execute(
         let uninstall = super::device_workflow::uninstall_normal(app, &serial).await?;
         return Ok(json!({"schemaVersion":1,"serial":serial.as_str(),"uninstall":uninstall}));
     }
+    #[cfg(feature = "emulator-driver")]
+    if let Request::QnxStock {
+        boot_id,
+        candidate_signature,
+        product_public_root,
+    } = &request
+    {
+        #[cfg(all(target_os = "macos", voboost_native_adb))]
+        return qnx_stock::observe(
+            app,
+            &serial,
+            boot_id,
+            candidate_signature,
+            product_public_root,
+        )
+        .await;
+        #[cfg(not(all(target_os = "macos", voboost_native_adb)))]
+        {
+            let _ = (boot_id, candidate_signature, product_public_root);
+            return Err(
+                "QNX stock observation requires the native macOS installer transport".into(),
+            );
+        }
+    }
+    #[cfg(feature = "emulator-driver")]
+    if matches!(request, Request::AndroidStock {} | Request::AndroidStockAfterReboot {}) {
+        return android_stock::observe(
+            app,
+            &serial,
+            matches!(request, Request::AndroidStockAfterReboot {}),
+        )
+        .await;
+    }
     if matches!(request, Request::ObserveSettingsUninstall {}) {
         let before = checked(app, &serial, AdbOperation::ReadBootId).await?;
         let authority = checked(app, &serial, AdbOperation::ReadPolicySidecarBackup).await?;
@@ -2788,16 +3227,20 @@ async fn execute(
     {
         return screenshot_voyemu(app, &serial, context, output).await;
     }
-    let mut fixture = None;
-    if let Request::InstallFixture { apk, .. } = &mut request {
-        let meta = std::fs::symlink_metadata(&*apk).map_err(|_| "fixture APK missing")?;
-        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 256 * 1024 * 1024 {
-            return Err("unsafe fixture APK".into());
-        }
+    if let Request::InstallFixture { apk, package } = &request {
         let bytes = read_input(Path::new(apk), 1024 * 1024)?;
-        launcher_fixture_apk(&bytes)?;
-        fixture = Some(freeze_fixture(&bytes)?);
-        *apk = fixture.as_ref().unwrap().apk.to_string_lossy().into_owned();
+        let fixture = FixtureInstall::validate(bytes, package)?;
+        let result = adb::install_emulator_fixture(app, &serial, fixture).await?;
+        if !result.success {
+            return Err(format!(
+                "emulator fixture installation failed ({:?}): {}{}",
+                result.exit_code,
+                result.stderr,
+                String::from_utf8_lossy(&result.stdout)
+            ));
+        }
+        let body = String::from_utf8(result.stdout).map_err(|_| "fixture receipt is not UTF-8")?;
+        return Ok(json!({"schemaVersion":1,"serial":serial.as_str(),"body":body}));
     }
     if matches!(request, Request::Reboot) {
         let before = checked(app, &serial, AdbOperation::ReadBootId).await?;
@@ -2873,7 +3316,7 @@ async fn execute(
             } else if matches!(request, Request::FixtureClassification {}) {
                 8192
             } else if matches!(request, Request::FixtureState) {
-                160
+                FIXTURE_INVENTORY_LIMIT
             } else if matches!(request, Request::BootObservation {}) {
                 16640
             } else {
@@ -3075,12 +3518,66 @@ async fn execute(
     if matches!(request, Request::InstallAcceptance { .. }) {
         install_acceptance_body(&request, &body)?;
     }
-    drop(fixture);
     Ok(json!({"schemaVersion":1,"serial":serial.as_str(),"body":body}))
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "emulator-driver")]
+    #[test]
+    fn owner_log_request_is_read_only_and_takes_one_local_directory_name() {
+        let mut body = json!({"action":"owner-log-export", "bootId":"12345678-1234-1234-1234-123456789abc", "directory":"logs-17"});
+        let request: Request = serde_json::from_value(body.clone()).unwrap();
+        assert!(request.validate().is_ok());
+        assert!(request.requires_enforcing());
+        assert!(!request.prepares_device());
+        assert_eq!(request.args(), ["shell", "-T", "/data/voboost/voboost-daemon", "--logs"]);
+        for invalid in ["../logs-17", "/logs-17", "logs-17/current", "logs-0", "logs-01"] {
+            body["directory"] = invalid.into();
+            assert!(serde_json::from_value::<Request>(body.clone()).unwrap().validate().is_err());
+        }
+        body["directory"] = "logs-17".into();
+        body["bootId"] = "foreign".into();
+        assert!(serde_json::from_value::<Request>(body).unwrap().validate().is_err());
+    }
+
+    #[cfg(feature = "emulator-driver")]
+    #[test]
+    fn frequent_read_observations_wait_for_the_exact_adb_transport() {
+        for action in ["boot-observation", "locale-observation"] {
+            let request: Request = serde_json::from_value(json!({"action": action})).unwrap();
+            assert!(matches!(
+                request.exact_transport_wait(),
+                Some(AdbOperation::WaitForDevice)
+            ));
+        }
+        for action in ["inspect", "open-settings", "reboot", "uninstall-normal"] {
+            let request: Request = serde_json::from_value(json!({"action": action})).unwrap();
+            assert!(request.exact_transport_wait().is_none(), "{action}");
+        }
+    }
+
+    #[test]
+    fn android_stock_actions_are_closed_and_host_only() {
+        for action in ["android-stock", "android-stock-after-reboot"] {
+            let plain = serde_json::from_value::<Request>(json!({"action": action}));
+            #[cfg(feature = "emulator-driver")]
+            {
+                let request = plain.unwrap();
+                assert!(request.requires_enforcing());
+                assert!(!request.prepares_device());
+                assert!(request.observes_writer());
+            }
+            #[cfg(not(feature = "emulator-driver"))]
+            assert!(plain.is_err());
+            for extra in ["bootId", "policy", "root"] {
+                let mut body = json!({"action": action});
+                body[extra] = true.into();
+                assert!(serde_json::from_value::<Request>(body).is_err());
+            }
+        }
+    }
+
     #[test]
     fn snapshot_sdk_and_scope_basis_are_matched() {
         let nested = "<?xml?><fake><ui-snapshot schema=\"voboost-ui-windows-v1\" sdk=\"30\" scope=\"default-display\" scope-basis=\"aosp30-default-window-observer\"></ui-snapshot>";
@@ -3121,6 +3618,10 @@ mod tests {
             serde_json::from_str(r#"{"action":"uninstall-normal"}"#).unwrap();
         assert!(request.validate().is_ok());
         assert!(!request.observes_writer());
+        assert_eq!(
+            request.prepares_device(),
+            !cfg!(feature = "emulator-driver")
+        );
         assert!(request.requires_enforcing());
         assert!(std::panic::catch_unwind(|| request.args()).is_err());
         for extra in ["path", "command", "allowEmergency"] {
@@ -5009,25 +5510,39 @@ test() {{ case "$*" in '-L /data/voboost/operation.json'|'-e /data/voboost/opera
         assert!(request.requires_enforcing());
         assert_eq!(request.args(), ["shell", "-T", "sh", "-c", FIXTURE_STATE]);
         let guards = r#"getprop() { printf '1\n'; }; id() { printf '0\n'; }; getenforce() { printf 'Enforcing\n'; }; head() { printf '11111111-1111-1111-1111-111111111111\n'; }; "#;
-        for (pm, expected) in [
+        let unavailable_awk = r#"awk() { printf 'Segmentation fault\n' >&2; return 139; }; "#;
+        for (command, expected) in [
             ("return 1", None),
             ("printf 'Error: service unavailable\\n'", None),
             ("printf 'package:ru.voboost.tests.launcherfixture\\n'; return 1", None),
             ("printf 'package:ru.voboost.tests.launcherfixture\\npackage:ru.voboost.tests.launcherfixture\\n'", None),
             ("printf 'package:ru.voboost.tests.launcherfixture\\nwarning\\n'", None),
+            ("printf 'Warning: no user\\n' >&2", None),
             ("return 0", Some("absent")),
             ("printf 'package:ru.voboost.tests.launcherfixtureer\\n'", Some("absent")),
             ("printf 'package:ru.voboost.tests.launcherfixture\\n'", Some("present")),
         ] {
-            let script = format!("{guards} pm() {{ {pm}; }}; {FIXTURE_STATE}");
-            let result = std::process::Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
-            let observed = adb::BinaryCommandResult { success: result.status.success(), exit_code: result.status.code(), stdout: result.stdout, stderr: String::from_utf8(result.stderr).unwrap() };
+            let script = format!(
+                "{guards}{unavailable_awk}cmd() {{ test \"$*\" = 'package list packages --user 0 ru.voboost.tests.launcherfixture' || return 1; {command}; }}; {FIXTURE_STATE}"
+            );
+            let result = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            let observed = adb::BinaryCommandResult {
+                success: result.status.success(),
+                exit_code: result.status.code(),
+                stdout: result.stdout,
+                stderr: String::from_utf8(result.stderr).unwrap(),
+            };
+            let actual = fixture_state_body(&observed);
             if let Some(state) = expected {
-                assert_eq!(fixture_state_body(&observed).unwrap(), format!("fixture-state-v1\nbootId=11111111-1111-1111-1111-111111111111\npackage=ru.voboost.tests.launcherfixture\nstate={state}\n"));
+                assert_eq!(
+                    actual.expect("working PackageManager does not require awk"),
+                    format!("fixture-state-v1\nbootId=11111111-1111-1111-1111-111111111111\npackage=ru.voboost.tests.launcherfixture\nstate={state}\n")
+                );
             } else {
-                assert_eq!(observed.exit_code, Some(73));
-                assert!(observed.stdout.is_empty());
-                assert!(fixture_state_body(&observed).is_err());
+                assert!(actual.is_err(), "{command} unexpectedly returned {actual:?}");
             }
         }
     }
@@ -5092,14 +5607,21 @@ test() {{ case "$*" in '-L /data/voboost/operation.json'|'-e /data/voboost/opera
 
     #[test]
     fn fixture_state_rejects_failed_ambiguous_or_noncanonical_receipts() {
-        let frame = "fixture-state-v1\nbootId=abcdefab-cdef-abcd-efab-cdefabcdefab\npackage=ru.voboost.tests.launcherfixture\nstate=absent\n";
+        let frame = "fixture-inventory-v1\nbootId=abcdefab-cdef-abcd-efab-cdefabcdefab\n";
         for body in [
             frame.trim_end().into(),
             frame.replace('\n', "\r\n"),
             frame.to_uppercase(),
             format!("{frame}\n"),
-            frame.replace("absent", "unknown"),
-            frame.replace("ru.voboost.tests.launcherfixture", "foreign"),
+            format!("{frame}package:ru.voboost.tests.launcherfixture"),
+            format!("{frame}package:ru.voboost.tests.launcherfixture uid:100000\n"),
+            format!("{frame}package:ru.voboost.tests.launcherfixture..other\n"),
+            format!("{frame}package:foreign.app\n"),
+            format!("{frame}package:ru.voboost.tests.launcherfixture\0\n"),
+            format!(
+                "{frame}package:ru.voboost.tests.launcherfixture.{}\n",
+                "x".repeat(4096)
+            ),
             frame.replace("bootId=", "bootId=\0"),
         ] {
             let result = adb::BinaryCommandResult {
@@ -5371,6 +5893,41 @@ test() {{ case "$*" in '-L /data/voboost/operation.json'|'-e /data/voboost/opera
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn qnx_stock_observation_request_is_bounded_and_host_only() {
+        let mut wire = json!({
+            "action": "qnx-stock",
+            "bootId": "11111111-1111-1111-1111-111111111111",
+            "candidateSignature": "ab".repeat(64),
+            "productPublicRoot": "/owned/product.pub"
+        });
+        let request = serde_json::from_value::<Request>(wire.clone());
+        if !cfg!(feature = "emulator-driver") {
+            assert!(request.is_err());
+            return;
+        }
+        let request = request.unwrap();
+        assert!(request.validate().is_ok());
+        assert!(request.requires_enforcing());
+        assert!(!request.prepares_device());
+
+        for (field, value) in [
+            ("bootId", json!("wrong-boot")),
+            ("candidateSignature", json!("AB".repeat(64))),
+            ("candidateSignature", json!("ab".repeat(32))),
+            ("productPublicRoot", json!("relative.pub")),
+        ] {
+            let mut invalid = wire.clone();
+            invalid[field] = value;
+            assert!(serde_json::from_value::<Request>(invalid)
+                .unwrap()
+                .validate()
+                .is_err());
+        }
+        wire["command"] = json!("true");
+        assert!(serde_json::from_value::<Request>(wire).is_err());
     }
     #[test]
     fn settings_observer_rejects_supplied_proof_and_requires_a_new_boot() {

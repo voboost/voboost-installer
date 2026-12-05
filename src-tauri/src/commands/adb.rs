@@ -609,6 +609,13 @@ fn binary_output_authorized(operation: &AdbOperation) -> bool {
     if matches!(operation, AdbOperation::DownloadLogs) {
         return true;
     }
+    #[cfg(feature = "emulator-driver")]
+    if matches!(
+        operation,
+        AdbOperation::EmulatorCheck(super::emulator_check::Request::OwnerLogExport { .. })
+    ) {
+        return true;
+    }
     #[cfg(any(test, feature = "emulator-driver"))]
     if matches!(
         operation,
@@ -632,7 +639,9 @@ fn binary_output_authorized(operation: &AdbOperation) -> bool {
     }
     matches!(
         operation,
-        AdbOperation::DiagnosticRead(_) | AdbOperation::ClusterUninstallProvisionalExport
+        AdbOperation::DiagnosticRead(_)
+            | AdbOperation::ClusterUninstallProvisionalExport
+            | AdbOperation::ReadUpdateManifest
     )
 }
 
@@ -1330,6 +1339,90 @@ async fn native_state_outage(
             }
         }
     }).await.map_err(|_| "native outage operation timed out")?
+}
+
+pub(crate) async fn stage_cluster_install(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    transaction: &str,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    use voboost_contract_core::qnx_pairing::MAX_INSTALL_SETUP;
+    app.state::<crate::LaunchOptions>().validate_device(serial)?;
+    if dry_run_enabled(app) || !voboost_contract_core::digest(transaction)
+        || !(1..=MAX_INSTALL_SETUP).contains(&bytes.len())
+    {
+        return Err("Cluster install staging is not authorized".into());
+    }
+    let operation = AdbOperation::StageClusterInstall {
+        transaction: transaction.into(),
+        size: bytes.len(),
+    };
+    #[cfg(all(target_os = "macos", voboost_native_adb))]
+    let result = {
+        struct Input(std::io::Cursor<Vec<u8>>);
+        impl std::io::Read for Input {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                std::io::Read::read(&mut self.0, buffer)
+            }
+        }
+        impl Drop for Input {
+            fn drop(&mut self) {
+                self.0.get_mut().fill(0);
+            }
+        }
+        native_request(app, native_args(&operation, Some(serial)), operation.deadline(), operation.id(), Some(64), Some(Box::new(Input(std::io::Cursor::new(bytes))))).await?
+    };
+    #[cfg(not(all(target_os = "macos", voboost_native_adb)))]
+    let result = run_bounded_binary_process_with_input(
+        platform::get_adb_executable(app)?, binary_operation_args(&operation, serial),
+        operation.deadline(), operation.id(), 64, false, Some(bytes),
+    ).await?;
+    if result.success && result.stderr.is_empty()
+        && matches!(result.stdout.as_slice(), b"staged\n" | b"retained\n")
+    {
+        Ok(())
+    } else {
+        Err(format!("The head unit did not seal the Cluster installation setup (exit {:?})", result.exit_code))
+    }
+}
+
+#[cfg(any(test, feature = "emulator-driver"))]
+pub(crate) async fn install_emulator_fixture(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    fixture: super::emulator_check::FixtureInstall,
+) -> Result<BinaryCommandResult, String> {
+    const DEADLINE: Duration = Duration::from_secs(120);
+    const OUTPUT_LIMIT: usize = 4096;
+    const OPERATION: &str = "install-emulator-fixture";
+
+    app.state::<crate::LaunchOptions>().validate_device(serial)?;
+    if dry_run_enabled(app) {
+        return Err("fixture installation is unavailable in dry-run mode".into());
+    }
+    let (args, bytes) = fixture.into_command(serial);
+    #[cfg(all(target_os = "macos", voboost_native_adb))]
+    return native_request(
+        app,
+        args,
+        DEADLINE,
+        OPERATION,
+        Some(OUTPUT_LIMIT),
+        Some(Box::new(std::io::Cursor::new(bytes))),
+    )
+    .await;
+    #[cfg(not(all(target_os = "macos", voboost_native_adb)))]
+    run_binary_process(
+        platform::get_adb_executable(app)?,
+        args,
+        DEADLINE,
+        OPERATION,
+        OUTPUT_LIMIT,
+        false,
+        Some(bytes),
+    )
+    .await
 }
 
 pub(crate) async fn execute_stream_operation(

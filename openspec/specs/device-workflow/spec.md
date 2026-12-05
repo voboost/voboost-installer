@@ -299,6 +299,16 @@ Explicit GUI Reinstall or CLI `--install --force` SHALL accept compatible `healt
 - **WHEN** fixed inspection proves an installed product in startup mode `interface` and every closed health check succeeds
 - **THEN** the GUI shows the complete observed management facts plus startup mode, Restore, logs, and Uninstall, without an Upgrade placeholder
 
+#### Scenario: Android install completed but instrument cluster setup is pending
+
+- **WHEN** startup matches a canonical terminal Android Install to the verified packaged transaction and installed release, and current instrument cluster readiness is pending
+- **THEN** the GUI shows Android completion and offers another read-only inspection of the selected device without new-install or management actions
+- **AND** confirmed instrument cluster readiness allows management, while invalid evidence continues to surface as an inspection diagnostic
+
+# Gate: npm test -- --run tests/startup-routing.test.tsx -t "checks a pending instrument cluster again without offering a new installation"
+
+Gate contract: Maps Requirement `GUI startup routing is device-state first`; Scenario `Android install completed but instrument cluster setup is pending`. Preconditions: The startup view receives a typed pending route and then a verified management snapshot. Observable result: It shows Android completion and lets the user refresh, then shows management once the backend returns that route. Evidence boundary: React host composition; a packaged GUI reconnect and live instrument cluster readiness are unverified.
+
 #### Scenario: A failed app-owned update has no desktop retry
 
 - **WHEN** startup inspection returns a canonical failed `update` operation

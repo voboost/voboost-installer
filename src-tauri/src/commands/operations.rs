@@ -120,6 +120,11 @@ pub(crate) enum AdbOperation {
     ClusterProvision {
         transaction: String,
     },
+    StageClusterInstall {
+        transaction: String,
+        size: usize,
+    },
+    InspectClusterInstall(String),
     ClusterUninstallExport,
     ClusterRecoveryExport,
     InspectUninstallProtocol,
@@ -130,8 +135,8 @@ pub(crate) enum AdbOperation {
     InspectUpdateProposal(String),
     InspectPendingInstallStage(String),
     InspectInstalled,
+    ReadUpdateManifest,
     InspectDeviceCompatibility,
-    ReadInstalledVehicleProfile,
     ReadBootId,
     WaitBootCompleted,
     #[allow(dead_code)]
@@ -199,6 +204,8 @@ impl AdbOperation {
             Self::RecoverInstallBootstrap { .. } => "recover-install-bootstrap",
             Self::StartInstalledInstall => "start-installed-install",
             Self::ClusterProvision { .. } => "cluster-provision",
+            Self::StageClusterInstall { .. } => "stage-cluster-install",
+            Self::InspectClusterInstall(_) => "inspect-cluster-install",
             Self::ClusterUninstallExport => "cluster-uninstall-export",
             Self::ClusterRecoveryExport => "cluster-recovery-export",
             Self::InspectUninstallProtocol => "inspect-uninstall-protocol",
@@ -211,8 +218,8 @@ impl AdbOperation {
             Self::InspectUpdateProposal(_) => "inspect-update-proposal",
             Self::InspectPendingInstallStage(_) => "inspect-pending-install-stage",
             Self::InspectInstalled => "inspect-installed",
+            Self::ReadUpdateManifest => "read-update-manifest",
             Self::InspectDeviceCompatibility => "inspect-device-compatibility",
-            Self::ReadInstalledVehicleProfile => "read-installed-vehicle-profile",
             Self::ReadBootId => "read-boot-id",
             Self::WaitBootCompleted => "wait-boot-completed",
             Self::ObserveDeviceWorkflow => "observe-device-workflow",
@@ -254,7 +261,7 @@ impl AdbOperation {
             | Self::ObserveNativeCan(_)
             | Self::InspectDeviceCompatibility
             | Self::InspectPendingInstallStage(_)
-            | Self::ReadInstalledVehicleProfile => Duration::from_secs(10),
+            | Self::InspectClusterInstall(_) => Duration::from_secs(10),
             #[cfg(any(test, feature = "emulator-driver"))]
             Self::EmulatorGuard | Self::EmulatorIdentity | Self::EmulatorSdk => {
                 Duration::from_secs(20)
@@ -299,7 +306,7 @@ impl AdbOperation {
             Self::StartInstalledInstall | Self::ResumeResourceUninstall(_) => {
                 Duration::from_secs(20)
             }
-            Self::ClusterProvision { .. } => Duration::from_secs(60),
+            Self::ClusterProvision { .. } | Self::StageClusterInstall { .. } => Duration::from_secs(60),
             Self::ClusterRecoveryExport
             | Self::ClusterUninstallExport
             | Self::InspectUninstallProtocol
@@ -312,6 +319,7 @@ impl AdbOperation {
             | Self::InspectOperation
             | Self::InspectUpdateProposal(_)
             | Self::InspectInstalled
+            | Self::ReadUpdateManifest
             | Self::ObserveDeviceWorkflow
             | Self::RequestDesktopUninstall
             | Self::InspectUninstallAdmission
@@ -392,6 +400,14 @@ impl AdbOperation {
                 }
                 root_script(&cluster_provision_script("/data/voboost", "0:0", transaction))
             },
+            Self::StageClusterInstall { transaction, size } => root_script(
+                &cluster_install_stage_script("/data/voboost", "0:0", transaction, *size)
+                    .unwrap_or_else(|| "exit 41".into()),
+            ),
+            Self::InspectClusterInstall(transaction) => root_script(
+                &cluster_install_observation_script("/data/voboost", "0:0", transaction)
+                    .unwrap_or_else(|| "exit 41".into()),
+            ),
             Self::PrepareInstallFile { transaction, relative_path } => root_script(&format!(
                 "stage=/data/voboost/install/{transaction}; final=$stage/{relative_path}; upload=$final.upload; parent=${{final%/*}}; test -d \"$parent\" && test ! -L \"$parent\" || exit 49; if test -e \"$final\" || test -L \"$final\"; then test -f \"$final\" && test ! -L \"$final\" || exit 49; fi; if test -e \"$upload\" || test -L \"$upload\"; then test -d \"$upload\" && test ! -L \"$upload\" || exit 49; actual=$(find \"$upload\" -mindepth 1 -maxdepth 1 -print) || exit 49; test -z \"$actual\" || test \"$actual\" = \"$upload/content\" || exit 49; test ! -L \"$upload/content\" || exit 49; rm -f \"$upload/content\" || exit 50; else mkdir -m 700 \"$upload\" || exit 50; fi; test -d \"$upload\" && test ! -L \"$upload\" || exit 50"
             )),
@@ -434,7 +450,6 @@ impl AdbOperation {
                     r#"file=/data/voboost/recovery/{transaction}/product-proposal.json; test -f "$file" && test ! -L "$file" && test "$(stat -c '%u:%g:%a:%h' -- "$file")" = '0:0:600:1' && test "$(stat -c '%s' -- "$file")" -le 65536 && exec head -c 65537 "$file""#
                 ))
             }
-            Self::ReadInstalledVehicleProfile => root_script(crate::installed_profile::READ),
             Self::ReadBootId => root_script("exec cat /proc/sys/kernel/random/boot_id"),
             Self::WaitBootCompleted => root_script(READY_BOOT),
             Self::ObserveDeviceWorkflow => root_script(
@@ -458,6 +473,9 @@ impl AdbOperation {
             Self::InspectInstalled => root_script(
                 "root=/data/voboost; inject=$root/voboost-inject; package=$(pm path ru.voboost 2>/dev/null); if test ! -e \"$root\" && test ! -L \"$root\" && test -z \"$package\"; then printf '%s\\n' '{\"schemaVersion\":1,\"installed\":false}'; else test -f \"$inject\" && test ! -L \"$inject\" && test \"$(stat -c '%u:%g:%a:%h' -- \"$inject\")\" = '0:0:700:1' && exec \"$inject\" --inspect-installed; fi",
             ),
+            Self::ReadUpdateManifest => strings(&[
+                "shell", "-T", "sh", "-c", &crate::device_core::update_manifest_script(),
+            ]),
             Self::RequestStartupMode(mode) => root_script(&format!(
                 "exec /data/voboost/voboost-daemon --request-startup-mode {}",
                 mode.as_str()
@@ -597,6 +615,62 @@ fn recover_install_bootstrap_script(
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_string()).collect()
+}
+
+fn cluster_install_stage_script(root: &str, owner: &str, transaction: &str, size: usize) -> Option<String> {
+    use voboost_contract_core::qnx_pairing::{INSTALL_SETUP_FILE, MAX_INSTALL_SETUP};
+    if !voboost_contract_core::digest(transaction) || !(1..=MAX_INSTALL_SETUP).contains(&size) {
+        return None;
+    }
+    let read_limit = size + 1;
+    Some(format!(r#"
+stage='{root}/install/{transaction}'
+final=$stage/{INSTALL_SETUP_FILE}
+temp=$stage/.{INSTALL_SETUP_FILE}.upload
+private_file() {{
+    test -f "$1" && test ! -L "$1" && test "$(stat -c '%u:%g:%a:%h' -- "$1")" = '{owner}:600:1'
+}}
+test -d '{root}' && test ! -L '{root}' && test "$(stat -c '%u:%g:%a' -- '{root}')" = '{owner}:755' || exit 41
+test -d '{root}/install' && test ! -L '{root}/install' && test "$(stat -c '%u:%g:%a' -- '{root}/install')" = '{owner}:700' || exit 41
+test -d "$stage" && test ! -L "$stage" && test "$(stat -c '%u:%g:%a' -- "$stage")" = '{owner}:700' || exit 41
+if test -e "$temp" || test -L "$temp"; then
+    private_file "$temp" && rm -- "$temp" || exit 42
+fi
+if test -e "$final" || test -L "$final"; then
+    private_file "$final" || exit 43
+    retained_size=$(stat -c %s -- "$final") || exit 43
+    test "$retained_size" -gt 0 && test "$retained_size" -le {MAX_INSTALL_SETUP} || exit 43
+    head -c {read_limit} >/dev/null || exit 44
+    sync "$final" && sync "$stage" || exit 45
+    printf '%s\n' retained
+    exit 0
+fi
+umask 077
+(set -C; head -c {read_limit} > "$temp") || exit 44
+private_file "$temp" && test "$(stat -c %s -- "$temp")" = '{size}' || exit 44
+sync "$temp" && mv -n -- "$temp" "$final" || exit 45
+test ! -e "$temp" && private_file "$final" && sync "$final" && sync "$stage" || exit 45
+printf '%s\n' staged
+"#))
+}
+
+fn cluster_install_observation_script(root: &str, owner: &str, transaction: &str) -> Option<String> {
+    use voboost_contract_core::qnx_pairing::{INSTALL_COMPLETION_FILE, INSTALL_RECOVERY_DIRECTORY, MAX_INSTALL_COMPLETION};
+    if !voboost_contract_core::digest(transaction) {
+        return None;
+    }
+    let read_limit = MAX_INSTALL_COMPLETION + 1;
+    Some(format!(r#"
+for dir in '{root}/recovery' '{root}/recovery/{INSTALL_RECOVERY_DIRECTORY}' '{root}/recovery/{INSTALL_RECOVERY_DIRECTORY}/{transaction}'; do
+    if ! test -e "$dir" && ! test -L "$dir"; then printf '%s\n' pending; exit 0; fi
+    test -d "$dir" && test ! -L "$dir" && test "$(stat -c '%u:%g:%a' -- "$dir")" = '{owner}:700' || exit 41
+done
+file=$dir/{INSTALL_COMPLETION_FILE}
+if ! test -e "$file" && ! test -L "$file"; then printf '%s\n' pending; exit 0; fi
+test -f "$file" && test ! -L "$file" && test "$(stat -c '%u:%g:%a:%h' -- "$file")" = '{owner}:600:1' || exit 42
+test "$(stat -c %s -- "$file")" -le {MAX_INSTALL_COMPLETION} || exit 42
+exec head -c {read_limit} "$file"
+"#))
 }
 fn cluster_provision_script(root: &str, owner: &str, transaction: &str) -> String {
     format!(
@@ -1062,7 +1136,9 @@ setprop() {{ printf '%s %s\n' "$1" "$2"; }}
                     .replace("stat -c '%s'", "stat -f '%z'");
             }
             let sync_status = if sync_ok { 0 } else { 1 };
-            let script = format!("sync() {{ return {sync_status}; }}\n{script}");
+            let script = format!(
+                "sync() {{ return {sync_status}; }}\nln() {{ return 1; }}\n{script}"
+            );
             let mut child = std::process::Command::new("sh")
                 .args(["-c", &script])
                 .stdin(std::process::Stdio::piped())
@@ -1339,18 +1415,32 @@ setprop() {{ printf '%s %s\n' "$1" "$2"; }}
         }
 
         fn output(&self, script: &str) -> std::process::Output {
+            self.output_with_input(script, &[])
+        }
+
+        fn output_with_input(&self, script: &str, input: &[u8]) -> std::process::Output {
+            use std::{io::Write, process::Stdio};
             let path = format!(
                 "{}:{}",
                 self.base.join("bin").display(),
                 std::env::var("PATH").unwrap_or_default()
             );
-            Command::new("sh")
+            let mut process = Command::new("sh")
                 .arg("-c")
                 .arg(script)
                 .env("PATH", path)
                 .env("SYNC_LOG", self.base.join("sync.log"))
-                .output()
-                .unwrap()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let written = process.stdin.take().unwrap().write_all(input);
+            let output = process.wait_with_output().unwrap();
+            if output.status.success() {
+                written.unwrap();
+            }
+            output
         }
     }
 
@@ -1363,6 +1453,64 @@ setprop() {{ printf '%s %s\n' "$1" "$2"; }}
     fn write_executable(path: &std::path::Path, contents: &str) {
         fs::write(path, contents).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn cluster_install_stage_replays_prior_complete_bundle_without_disclosing_it() {
+        use voboost_contract_core::qnx_pairing::INSTALL_SETUP_FILE;
+        let fixture = ShellFixture::new();
+        let transaction = "a".repeat(64);
+        let root = fixture.root.to_str().unwrap();
+        assert!(fixture.run(&prepare_product_stage_script(root, fixture.base.to_str().unwrap(), &fixture.owner, &transaction)));
+        let planned = |size| cluster_install_stage_script(root, &fixture.owner, &transaction, size).unwrap();
+        let directory = fixture.root.join("install").join(&transaction);
+        let file = directory.join(INSTALL_SETUP_FILE);
+        let original = b"original private bytes";
+
+        let interrupted = fixture.output_with_input(&planned(original.len()), &original[..5]);
+        assert!(!interrupted.status.success());
+        assert!(!file.exists());
+        let staged = fixture.output_with_input(&planned(original.len()), original);
+        assert!(staged.status.success(), "{:?}", staged.status);
+        assert_eq!(staged.stdout, b"staged\n");
+        let replacement = b"discarded replacement";
+        let replay = fixture.output_with_input(&planned(replacement.len()), replacement);
+        assert!(replay.status.success());
+        assert_eq!(replay.stdout, b"retained\n");
+        assert_eq!(fs::read(&file).unwrap(), original);
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!fixture.output_with_input(&planned(replacement.len()), replacement).status.success());
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(cluster_install_stage_script(root, &fixture.owner, "../other", 10).is_none());
+    }
+
+    #[test]
+    fn cluster_install_observation_only_reads_its_private_completion_file() {
+        use voboost_contract_core::qnx_pairing::{INSTALL_COMPLETION_FILE, INSTALL_RECOVERY_DIRECTORY, INSTALL_SETUP_FILE};
+        let fixture = ShellFixture::new();
+        let transaction = "a".repeat(64);
+        let recovery = fixture.root.join("recovery");
+        let cluster = recovery.join(INSTALL_RECOVERY_DIRECTORY);
+        let job = cluster.join(&transaction);
+        fs::create_dir_all(&job).unwrap();
+        for dir in [&recovery, &cluster, &job] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let script = cluster_install_observation_script(fixture.root.to_str().unwrap(), &fixture.owner, &transaction).unwrap();
+        let setup = job.join(INSTALL_SETUP_FILE);
+        fs::write(&setup, b"private").unwrap();
+        fs::set_permissions(&setup, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fixture.output(&script).stdout, b"pending\n");
+        let complete = job.join(INSTALL_COMPLETION_FILE);
+        std::os::unix::fs::symlink(&setup, &complete).unwrap();
+        let rejected = fixture.output(&script);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        fs::remove_file(&complete).unwrap();
+        fs::write(&complete, b"accepted completion\n").unwrap();
+        fs::set_permissions(&complete, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fixture.output(&script).stdout, b"accepted completion\n");
     }
 
     #[tokio::test]
@@ -1936,7 +2084,7 @@ setprop() {{ printf '%s %s\n' "$1" "$2"; }}
             "/data/user/0/ru.voboost",
             "/data/user_de/0/ru.voboost",
             "/data/data/ru.voboost",
-            "pm path ru.voboost",
+            "pm list packages -u --user 0 ru.voboost",
             "/system/etc/init/voboost.rc",
             "appops get ru.voboost REQUEST_INSTALL_PACKAGES",
             "/proc/mounts",

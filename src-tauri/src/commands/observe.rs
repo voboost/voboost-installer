@@ -5,7 +5,7 @@ use super::{
 };
 use crate::observe_core::parse;
 
-pub(crate) async fn run(app: tauri::AppHandle, requested: Option<String>) {
+pub(crate) async fn run(app: tauri::AppHandle, requested: Option<String>) -> ! {
     let result = async {
         let serial = DeviceSerial::parse(requested.ok_or("explicit device serial required")?)?;
         read_selected(
@@ -218,7 +218,7 @@ mod tests {
     }
 }
 
-pub(crate) async fn run_native_can(app: tauri::AppHandle, requested: Option<String>, cursor: u64) {
+pub(crate) async fn run_native_can(app: tauri::AppHandle, requested: Option<String>, cursor: u64) -> ! {
     let result = async {
         let serial = DeviceSerial::parse(requested.ok_or("explicit device serial required")?)?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

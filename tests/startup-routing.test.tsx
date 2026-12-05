@@ -89,6 +89,7 @@ describe('device-first startup routing', () => {
         const view = render(<App />);
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         await waitFor(() => expect(useAppStore.getState().currentStep).toBe('connection'));
+        expect(screen.getByRole('heading', { name: 'Connect to the vehicle' })).toBeVisible();
         expect(screen.queryByRole('checkbox', { name: /MIT/ })).not.toBeInTheDocument();
         startup.useStartupInspection.mockReturnValue({
             ...initial,
@@ -498,6 +499,56 @@ describe('device-first startup routing', () => {
         ).toBeVisible();
         expect(screen.queryByText('Continue')).not.toBeInTheDocument();
         expect(screen.queryByText('Installation Complete')).not.toBeInTheDocument();
+    });
+
+    it('checks a pending instrument cluster again without offering a new installation', () => {
+        const refresh = vi.fn().mockResolvedValue(undefined);
+        const initial = { ready: true, diagnostic: null, refresh };
+        const pending: Extract<StartupInspection, { route: 'cluster-install-pending' }> = {
+            route: 'cluster-install-pending',
+            deviceSerial: 'vehicle-1',
+            installerVersion: '1.0.0-beta1',
+            diagnostic: null,
+        };
+        startup.useStartupInspection.mockReturnValue({ ...initial, inspection: pending });
+
+        const view = render(<App />);
+
+        expect(
+            screen.getByRole('heading', { name: 'Instrument cluster setup pending' })
+        ).toBeVisible();
+        expect(screen.getByText('Android installation is complete.')).toBeVisible();
+        expect(
+            screen.queryByRole('heading', { name: 'Voboost Management' })
+        ).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+        expect(refresh).toHaveBeenCalledOnce();
+
+        const installed: Extract<StartupInspection, { route: 'management' }> = {
+            route: 'management',
+            deviceSerial: 'vehicle-1',
+            installerVersion: '1.0.0-beta1',
+            installedVersion: '1.0.0-beta1',
+            versionRelation: 'equal',
+            contentRelation: 'same',
+            health: 'healthy',
+            startupMode: 'interface',
+            daemonStatus: 'running',
+            activeGeneration: null,
+            lastOperation: null,
+            actions: {
+                startupMode: true,
+                restore: true,
+                logs: true,
+                uninstall: true,
+                upgrade: false,
+            },
+            diagnostic: null,
+        };
+        startup.useStartupInspection.mockReturnValue({ ...initial, inspection: installed });
+        view.rerender(<App />);
+        expect(screen.getByRole('heading', { name: 'Voboost Management' })).toBeVisible();
     });
 
     it('constructs the installation wizard only for a verified absent product', () => {

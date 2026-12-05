@@ -1,5 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { DeviceOperation, StartupInspection, StartupMode } from '../types/management';
+import type {
+    DeviceOperation,
+    StartupInspection,
+    StartupMode,
+    UninstallOutcome,
+} from '../types/management';
 
 export async function inspectInstallerStartup(deviceSerial: string): Promise<StartupInspection> {
     return invoke('inspect_installer_startup', { deviceSerial });
@@ -14,7 +19,7 @@ export async function retryCurrentOperation(
     operation: DeviceOperation,
     expectedTransactionId: string,
     expectedStatusSequence: number
-): Promise<void> {
+): Promise<UninstallOutcome | null> {
     return invoke('retry_current_operation', {
         deviceSerial,
         operation,

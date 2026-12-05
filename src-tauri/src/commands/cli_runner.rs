@@ -267,7 +267,7 @@ async fn completed_install(
 ) -> Result<Option<String>, String> {
     let manifest_sha256 = product.manifest_sha256()?;
     let (size, sha256) = product.identity("voboost-app.apk")?;
-    let completed = completed_install_with(
+    completed_install_with(
         start,
         &manifest_sha256,
         (size, &sha256),
@@ -285,14 +285,19 @@ async fn completed_install(
             }
             Ok(installed.stdout.into_bytes())
         },
-        device_workflow::enforce_completed_install(app, serial, start),
-        wait_until_ready(app, serial, Some(product.release_identity())),
+        device_workflow::verify_completed_install_policy(app, serial, start),
+        finish_install_readiness(app, serial, product),
     )
-    .await?;
-    if completed.is_some() {
-        device_workflow::install_cluster(app, serial, product).await?;
-    }
-    Ok(completed)
+    .await
+}
+
+async fn finish_install_readiness(
+    app: &AppHandle,
+    serial: &DeviceSerial,
+    product: &PackagedProduct,
+) -> Result<String, String> {
+    device_workflow::wait_for_cluster_install(app, serial, product).await?;
+    wait_until_ready(app, serial, Some(product.release_identity())).await
 }
 
 async fn completed_install_with<I, E, R>(
@@ -389,8 +394,7 @@ pub(crate) async fn finish_install(
     let (apk_size, apk_sha256) = product.identity("voboost-app.apk")?;
     device_workflow::verify_installed_product_content(app, serial, product).await?;
     device_workflow::verify_installed_apk(report.device_report()?, apk_size, &apk_sha256)?;
-    wait_until_ready(app, serial, Some(product.release_identity())).await?;
-    device_workflow::install_cluster(app, serial, product).await?;
+    finish_install_readiness(app, serial, product).await?;
     Ok(())
 }
 
@@ -430,18 +434,32 @@ fn reinstall_transaction_id() -> Result<String, String> {
     Ok(hex::encode(nonce))
 }
 
+async fn update_selected(app: &AppHandle, serial: &DeviceSerial) -> Result<String, String> {
+    let _lock = acquire_device_lock(app, serial)?;
+    let product = PackagedProduct::open(app)?;
+    let transaction =
+        crate::device_core::offline_update_transaction_id(&product.manifest_sha256()?);
+    let transaction =
+        device_workflow::apply_existing_product(app, serial, &product, &transaction, false).await?;
+    wait_until_ready(app, serial, Some(product.release_identity())).await?;
+    Ok(transaction)
+}
+
+#[tauri::command]
+pub async fn run_device_update(
+    app: AppHandle,
+    transactions: State<'_, crate::BackendTransactionState>,
+    device_serial: String,
+) -> Result<(), String> {
+    let _transaction = transactions.begin()?;
+    let serial = selected_device(&app, Some(device_serial)).await?;
+    update_selected(&app, &serial).await.map(|_| ())
+}
+
 pub async fn run_update(app: AppHandle, requested: Option<String>) -> ! {
     let result = async {
-        let product = PackagedProduct::open(&app)?;
         let serial = selected_device(&app, requested).await?;
-        let _lock = acquire_device_lock(&app, &serial)?;
-        let transaction =
-            crate::device_core::offline_update_transaction_id(&product.manifest_sha256()?);
-        let transaction =
-            device_workflow::apply_existing_product(&app, &serial, &product, &transaction, false)
-                .await?;
-        wait_until_ready(&app, &serial, Some(product.release_identity())).await?;
-        Ok(transaction)
+        update_selected(&app, &serial).await
     }
     .await;
     exit_transaction_result("Update", result)
@@ -542,8 +560,7 @@ pub async fn run_install(
             "INFO",
             "The application and all installed files were verified",
         );
-        wait_until_ready(&app, &serial, Some(product.release_identity())).await?;
-        device_workflow::install_cluster(&app, &serial, &product).await?;
+        finish_install_readiness(&app, &serial, &product).await?;
         Ok(report.device_report()?.transaction_id.clone())
     }
     .await;

@@ -8,6 +8,8 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const WINDOW_LABEL: &str = "licenses";
 const MAX_NOTICE_BYTES: u64 = 4 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const QUIT_MENU_ID: &str = "request-app-exit";
 #[cfg(not(target_os = "macos"))]
 const ADB_NOTICE: (&str, &str) = (
     "ADB-LICENSE.txt",
@@ -61,10 +63,28 @@ fn platform_menu(
     let menu = Menu::default(app)?;
     let items = menu.items()?;
     #[cfg(target_os = "macos")]
-    let parent = items.first();
+    {
+        let Some(MenuItemKind::Submenu(parent)) = items.first() else {
+            return Err(std::io::Error::other("default application menu is missing").into());
+        };
+        let entries = parent.items()?;
+        // Tauri's default macOS app menu ends with Quit, which invokes AppKit directly.
+        let Some(MenuItemKind::Predefined(quit)) = entries.last() else {
+            return Err(std::io::Error::other("default Quit menu item is missing").into());
+        };
+        let text = quit.text()?.replace('&', "&&");
+        parent.remove(quit)?;
+        parent.append(&MenuItem::with_id(
+            app,
+            QUIT_MENU_ID,
+            text,
+            true,
+            Some("CmdOrCtrl+Q"),
+        )?)?;
+        parent.insert(item, 1)?;
+    }
     #[cfg(not(target_os = "macos"))]
-    let parent = items.last();
-    if let Some(MenuItemKind::Submenu(parent)) = parent {
+    if let Some(MenuItemKind::Submenu(parent)) = items.last() {
         parent.insert(item, 1.min(parent.items()?.len()))?;
     }
     Ok(menu)
@@ -83,6 +103,13 @@ pub(crate) fn install_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
     app.set_menu(platform_menu(app, &item)?)?;
     app.on_menu_event(|app, event| {
+        #[cfg(target_os = "macos")]
+        if event.id().as_ref() == QUIT_MENU_ID {
+            if let Err(error) = crate::exit_app(app) {
+                crate::utils::logger::error(&error);
+            }
+            return;
+        }
         if let Err(error) = handle_menu_action(app, event.id().as_ref(), true) {
             crate::utils::logger::error(&format!("Cannot open licenses: {error}"));
         }

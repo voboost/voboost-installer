@@ -27,6 +27,7 @@ pub(crate) struct RecoveryCompletion {
     report: Vec<u8>,
     transaction: String,
     boot: String,
+    verify_restored_root: bool,
 }
 
 impl std::fmt::Debug for RecoveryCompletion {
@@ -47,9 +48,10 @@ impl RecoveryCompletion {
         let export = Export::parse_recovery(authority, identity, android_key)?;
         export.verify_pending_absence(receipt)?;
         let operation = crate::operation_lifecycle::operation_report(report)?;
+        let verify_restored_root = failed_root_remount_after_cleanup(&operation);
         if operation.operation != "uninstall"
             || operation.phase != "uninstall-absence-verify"
-            || operation.outcome != "reboot-required"
+            || (operation.outcome != "reboot-required" && !verify_restored_root)
             || operation.installed_apk.is_some()
         {
             return Err("completed recovery lacks native uninstall boundary".into());
@@ -61,7 +63,12 @@ impl RecoveryCompletion {
             report: report.into(),
             transaction: operation.transaction_id,
             boot,
+            verify_restored_root,
         })
+    }
+
+    pub(crate) fn matches_android_cleanup(&self, transaction: &str, boot: &str) -> bool {
+        self.transaction == transaction && self.boot == boot
     }
 
     pub(crate) fn guard_script(&self) -> String {
@@ -72,7 +79,32 @@ impl RecoveryCompletion {
             .replace("__REPORT__", &Base64::encode_string(&self.report))
             .replace("__TRANSACTION__", &self.transaction)
             .replace("__BOOT__", &self.boot)
+            .replace(
+                "__VERIFY_RESTORED_ROOT__",
+                if self.verify_restored_root {
+                    "recovery_root_read_only /proc/self/mountinfo"
+                } else {
+                    ":"
+                },
+            )
     }
+}
+
+// This legacy report was written after successful mutation but before the
+// new boot could prove the root mount state. The error identifies the recovery
+// path; only fresh absence evidence and the live device guard authorize cleanup.
+const ROOT_REMOUNT_BUSY: &str = concat!(
+    "uninstall.phase: protected mutation succeeded; RO restore failed: ",
+    "remount fixed boundary /: Device or resource busy (os error 16); ",
+    "pending RO recovery failed: remount fixed boundary /: Device or resource busy (os error 16)"
+);
+
+fn failed_root_remount_after_cleanup(report: &crate::operation_lifecycle::OperationReport) -> bool {
+    report.outcome == "failed"
+        && report.reboot_count > 0
+        && report.error.as_ref().is_some_and(|error| {
+            error.code == "uninstall-failed" && error.message == ROOT_REMOUNT_BUSY
+        })
 }
 
 #[derive(Deserialize)]
@@ -152,6 +184,41 @@ mod tests {
         )
         .unwrap();
         let current_boot = proof.boot.clone();
+        assert!(proof.matches_android_cleanup(&report.transaction_id, &current_boot));
+        assert!(!proof.matches_android_cleanup(&report.transaction_id, &report.boot_id));
+        assert!(!proof.matches_android_cleanup(&"cc".repeat(32), &current_boot));
+
+        let mut interrupted = report.clone();
+        interrupted.outcome = "failed".into();
+        interrupted.status_sequence = crate::operation_lifecycle::status_sequence(
+            &interrupted.operation,
+            &interrupted.phase,
+            &interrupted.outcome,
+        )
+        .unwrap();
+        interrupted.error = Some(crate::operation_lifecycle::DeviceError {
+            code: "uninstall-failed".into(),
+            message: ROOT_REMOUNT_BUSY.into(),
+        });
+        let authenticate_interrupted = |report: &crate::operation_lifecycle::OperationReport| {
+            let mut bytes = serde_json::to_vec(report).unwrap();
+            bytes.push(b'\n');
+            RecoveryCompletion::authenticate(
+                &authority_bytes,
+                &receipt,
+                &bytes,
+                &absence,
+                &identity,
+                &key.verifying_key().to_bytes(),
+            )
+        };
+        let resumed = authenticate_interrupted(&interrupted).unwrap();
+        assert!(resumed.verify_restored_root);
+        assert!(resumed
+            .guard_script()
+            .contains("recovery_root_read_only /proc/self/mountinfo || return 1"));
+        interrupted.error.as_mut().unwrap().message = "protected mutation failed".into();
+        assert!(authenticate_interrupted(&interrupted).is_err());
         for field in ["receipt", "authority", "boot", "report", "checks"] {
             let mut changed_authority = authority_bytes.clone();
             let mut changed_receipt = receipt.clone();
@@ -206,6 +273,44 @@ mod tests {
     #[test]
     fn completed_recovery_requires_signed_qnx_and_new_clean_android_boot() {
         let _ = completion_fixture();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_recovery_only_accepts_an_unambiguous_read_only_root() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let functions = include_str!("commands/cluster-recovery-completion.sh")
+            .split_once("cache_reboot_proved() {")
+            .unwrap()
+            .0;
+        let command = format!("{functions}\nrecovery_root_read_only /dev/stdin");
+        let stock = "17 0 254:0 / / ro,relatime - ext4 /dev/root ro";
+        for (mountinfo, accepted) in [
+            (format!("{stock}\n"), true),
+            (stock.replace("ro,relatime", "rw,relatime"), false),
+            (stock.replace("/dev/root ro", "/dev/root rw"), false),
+            (stock.replace("ext4 /dev/root", "overlay overlay"), false),
+            (
+                format!("{stock}\n18 17 0:1 / / rw - overlay overlay rw\n"),
+                false,
+            ),
+            (String::new(), false),
+        ] {
+            let mut child = Command::new("sh")
+                .args(["-c", &command])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(mountinfo.as_bytes())
+                .unwrap();
+            assert_eq!(child.wait().unwrap().success(), accepted, "{mountinfo}");
+        }
     }
 
     fn fixture() -> (Export, Vec<u8>) {

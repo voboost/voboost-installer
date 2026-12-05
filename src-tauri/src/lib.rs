@@ -3,7 +3,6 @@
 mod cache_recovery_acceptance;
 mod clipboard;
 mod cluster_bootstrap;
-mod cluster_install;
 mod cluster_pairing;
 mod cluster_qconn;
 mod cluster_uninstall;
@@ -16,6 +15,7 @@ mod device_core;
 mod emergency_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod icon_cache_recovery_tests;
+#[cfg(test)]
 mod installed_profile;
 mod licenses;
 mod log_core;
@@ -32,11 +32,15 @@ mod utils;
 
 use commands::product::PackagedProduct;
 use commands::{cli_runner, logs, management, platform, trust};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use tauri::Manager;
 
+const BACKEND_IDLE: u8 = 0;
+const BACKEND_ACTIVE: u8 = 1;
+const BACKEND_EXITING: u8 = 2;
+
 #[derive(Default)]
-pub(crate) struct BackendTransactionState(AtomicBool);
+pub(crate) struct BackendTransactionState(AtomicU8);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct LaunchOptions {
@@ -82,13 +86,36 @@ impl LaunchOptions {
 impl BackendTransactionState {
     pub(crate) fn begin(&self) -> Result<BackendTransactionGuard<'_>, String> {
         self.0
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "another privileged transaction is already active".to_string())?;
+            .compare_exchange(
+                BACKEND_IDLE,
+                BACKEND_ACTIVE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|state| {
+                if state == BACKEND_EXITING {
+                    "installer is exiting".to_string()
+                } else {
+                    "another privileged transaction is already active".to_string()
+                }
+            })?;
         Ok(BackendTransactionGuard(self))
     }
 
     fn is_active(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) == BACKEND_ACTIVE
+    }
+
+    fn prepare_exit(&self) -> Result<(), String> {
+        match self.0.compare_exchange(
+            BACKEND_IDLE,
+            BACKEND_EXITING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) | Err(BACKEND_EXITING) => Ok(()),
+            Err(_) => Err("cannot exit while a privileged transaction is active".to_string()),
+        }
     }
 }
 
@@ -96,20 +123,43 @@ pub(crate) struct BackendTransactionGuard<'a>(&'a BackendTransactionState);
 
 impl Drop for BackendTransactionGuard<'_> {
     fn drop(&mut self) {
-        self.0 .0.store(false, Ordering::Release);
+        self.0 .0.store(BACKEND_IDLE, Ordering::Release);
     }
 }
 
 #[tauri::command]
-async fn request_app_exit(
-    app: tauri::AppHandle,
-    transactions: tauri::State<'_, BackendTransactionState>,
-) -> Result<(), String> {
-    if transactions.is_active() {
-        return Err("cannot exit while a privileged transaction is active".to_string());
-    }
+async fn request_app_exit(app: tauri::AppHandle) -> Result<(), String> {
+    exit_app(&app)
+}
+
+fn exit_app(app: &tauri::AppHandle) -> Result<(), String> {
+    app.state::<BackendTransactionState>().prepare_exit()?;
     app.exit(0);
     Ok(())
+}
+
+#[cfg(test)]
+mod app_exit_tests {
+    use super::BackendTransactionState;
+
+    #[test]
+    fn exit_is_blocked_during_a_privileged_transaction() {
+        let transactions = BackendTransactionState::default();
+        let transaction = transactions.begin().unwrap();
+        assert!(transactions.is_active());
+        assert!(transactions.prepare_exit().is_err());
+        drop(transaction);
+        assert!(!transactions.is_active());
+        assert!(transactions.prepare_exit().is_ok());
+    }
+
+    #[test]
+    fn an_accepted_exit_prevents_new_privileged_transactions() {
+        let transactions = BackendTransactionState::default();
+        transactions.prepare_exit().unwrap();
+        assert!(transactions.begin().is_err());
+        assert!(transactions.prepare_exit().is_ok());
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -163,7 +213,7 @@ pub fn emulator_driver_error(message: &str) -> ! {
 #[cfg(feature = "emulator-driver")]
 pub(crate) async fn driver_uninstall(
     serial: &device_core::DeviceSerial,
-) -> Result<serde_json::Value, String> {
+) -> Result<commands::device_workflow::UninstallReceipt, String> {
     use std::io::Write;
     let candidate = EMULATOR_CANDIDATE
         .get()
@@ -181,20 +231,7 @@ pub(crate) async fn driver_uninstall(
     if !output.status.success() {
         return Err("selected installer uninstall failed".into());
     }
-    if output.stdout.len() > 1024 * 1024 {
-        return Err("selected installer uninstall output exceeds bound".into());
-    }
-    let body = std::str::from_utf8(&output.stdout).map_err(|_| "uninstall output is not UTF-8")?;
-    let result = body
-        .lines()
-        .rev()
-        .find_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .filter(|value| value.get("state").is_some())
-        })
-        .ok_or("selected installer did not publish a removal receipt")?;
-    Ok(result)
+    commands::device_workflow::parse_normal_uninstall_receipt(&output.stdout)
 }
 
 fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
@@ -375,6 +412,19 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
         crate::utils::logger::error(&error);
         std::process::exit(2);
     }
+    let context = tauri::generate_context!();
+    if let LaunchMode::Headless(mode) = process_launch.mode {
+        let builder = builder.manage(launch_options);
+        #[cfg(target_os = "macos")]
+        let builder = builder.enable_macos_default_menu(false);
+        // The backend needs AppHandle for resources and state. Entering the window
+        // event loop would allow AppKit to present a session restoration dialog.
+        let app = builder
+            .build(context)
+            .expect("could not initialize the installer CLI backend");
+        tauri::async_runtime::block_on(run_headless(app.handle().clone(), mode, process_launch));
+    }
+
     #[cfg(feature = "gui-test")]
     let builder = {
         if let Err(error) = crate::device_core::gui_test_serial() {
@@ -401,7 +451,7 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
         .manage(BackendTransactionState::default())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(move |app| {
+        .setup(|app| {
             #[cfg(feature = "gui-test")]
             app.add_capability(
                 r#"{
@@ -419,152 +469,47 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
             }"#,
             )?;
             crate::utils::logger::connect_gui(app.handle().clone());
-            if let LaunchMode::Headless(mode) = &process_launch.mode {
-                let mode = *mode;
-                // Headless mode: no GUI window, no Dock icon.
-                //
-                // On macOS a Tauri app defaults to `ActivationPolicy::Regular`,
-                // which puts an icon in the Dock and activates the app even
-                // when no window is ever shown. Switching to `Accessory`
-                // keeps the process a background CLI tool: no Dock icon,
-                // no window flash, no focus steal.
-                #[cfg(target_os = "macos")]
-                {
-                    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-                }
-
-                let app_handle = app.handle().clone();
-                let request = process_launch.clone();
-
-                tauri::async_runtime::spawn(async move {
-                    match mode {
-                        HeadlessMode::Install => {
-                            cli_runner::run_install(
-                                app_handle,
-                                request.device_serial,
-                                request.force,
-    #[cfg(any(test, feature = "emulator-driver"))]
-                                request.emulator_install_acceptance,
-                            )
-                            .await;
-                        }
-                        HeadlessMode::Update => {
-                            cli_runner::run_update(app_handle, request.device_serial).await;
-                        }
-                        HeadlessMode::Restore => {
-                            cli_runner::run_restore(
-                                app_handle,
-                                request.device_serial,
-                            )
-                            .await;
-                        }
-                        HeadlessMode::Uninstall => {
-                            cli_runner::run_uninstall(
-                                app_handle,
-                                request.device_serial,
-    #[cfg(any(test, feature = "emulator-driver"))]
-                                request.emulator_cache_recovery_acceptance,
-                            )
-                            .await;
-                        }
-                        HeadlessMode::Logs => {
-                            if request.dry_run {
-                                cli_runner::exit_result("Logs", true, Ok(()));
-                            }
-                            let directory = request.logs.expect("logs mode requires directory");
-                            match logs::download_logs_to(
-                                app_handle,
-                                directory,
-                                request.device_serial,
-                            )
-                            .await
-                            {
-                                Ok(result) => {
-                                    println!("{}", result.path);
-                                    if let Some(error) = result.failure() {
-                                        crate::utils::logger::error(&error);
-                                        std::process::exit(1);
-                                    }
-                                    std::process::exit(0);
-                                }
-                                Err(error) => {
-                                    crate::utils::logger::error(&error);
-                                    std::process::exit(1);
-                                }
-                            }
-                        }
-    #[cfg(any(test, feature = "emulator-driver"))]
-                        HeadlessMode::EmulatorCheck => {
-                            commands::emulator_check::run(
-                                app_handle,
-                                request.emulator_check.expect("emulator check request"),
-                                request.device_serial,
-                            )
-                            .await;
-                        }
-                        HeadlessMode::ObserveNativeCan(cursor) => {
-                            commands::observe::run_native_can(app_handle, request.device_serial, cursor).await;
-                        }
-                        HeadlessMode::Observe => {
-                            commands::observe::run(app_handle, request.device_serial).await;
-                        }
-                        HeadlessMode::Diagnostics => {
-                            cli_runner::run_diagnostics(app_handle, request.device_serial).await;
-                        }
-                        HeadlessMode::Status => {
-                            cli_runner::run_status(app_handle, request.device_serial).await;
-                        }
-                        HeadlessMode::Mode(mode) => {
-                            cli_runner::run_mode(app_handle, request.device_serial, mode).await;
-                        }
-                        HeadlessMode::VerifyPackage => {
-                            unreachable!("package verification exits before Tauri initialization")
-                        }
-                    }
+            licenses::install_menu(app.handle())?;
+            let window_config = match app.config().app.windows.as_slice() {
+                [window_config] => window_config.clone(),
+                _ => return Err("exactly one configured GUI window is required".into()),
+            };
+            let window_builder = tauri::WebviewWindowBuilder::from_config(app, &window_config)?;
+            #[cfg(feature = "gui-test")]
+            let window_builder = {
+                let metadata = serde_json::json!({
+                    "schemaVersion": 1,
+                    "serial": crate::device_core::gui_test_serial()?,
+                    "webdriverPort": std::env::var("TAURI_WEBDRIVER_PORT")?.parse::<u16>()?
                 });
-            } else if process_launch.mode == LaunchMode::Gui {
-                licenses::install_menu(app.handle())?;
-                let window_config = match app.config().app.windows.as_slice() {
-                    [window_config] => window_config.clone(),
-                    _ => return Err("exactly one configured GUI window is required".into()),
+                let script = format!(
+                    "Object.defineProperty(window, \"__VOBOOST_GUI_TEST__\", {{value: Object.freeze({metadata}), writable: false, configurable: false}});"
+                );
+                let theme = match std::env::var("VOBOOST_GUI_TEST_THEME") {
+                    Ok(value) => match value.as_str() {
+                        "light" => Some(tauri::Theme::Light),
+                        "dark" => Some(tauri::Theme::Dark),
+                        _ => return Err("VOBOOST_GUI_TEST_THEME must be light or dark".into()),
+                    },
+                    Err(std::env::VarError::NotPresent) => None,
+                    Err(error) => return Err(error.into()),
                 };
-                let window_builder = tauri::WebviewWindowBuilder::from_config(app, &window_config)?;
-                #[cfg(feature = "gui-test")]
-                let window_builder = {
-                    let metadata = serde_json::json!({
-                        "schemaVersion": 1,
-                        "serial": crate::device_core::gui_test_serial()?,
-                        "webdriverPort": std::env::var("TAURI_WEBDRIVER_PORT")?.parse::<u16>()?
-                    });
-                    let script = format!(
-                        "Object.defineProperty(window, \"__VOBOOST_GUI_TEST__\", {{value: Object.freeze({metadata}), writable: false, configurable: false}});"
-                    );
-                    let theme = match std::env::var("VOBOOST_GUI_TEST_THEME") {
-                        Ok(value) => match value.as_str() {
-                            "light" => Some(tauri::Theme::Light),
-                            "dark" => Some(tauri::Theme::Dark),
-                            _ => return Err("VOBOOST_GUI_TEST_THEME must be light or dark".into()),
-                        },
-                        Err(std::env::VarError::NotPresent) => None,
-                        Err(error) => return Err(error.into()),
-                    };
-                    let window_builder = match std::env::var("VOBOOST_GUI_TEST_VISUAL") {
-                        Ok(value) if value == "1" => {
-                            // Keep diagnostic windows ordinary and unfocused; never
-                            // pin them above the user's other applications.
-                            window_builder.focused(false).visible(true)
-                        }
-                        Ok(_) => return Err("VOBOOST_GUI_TEST_VISUAL must be 1 or unset".into()),
-                        Err(std::env::VarError::NotPresent) => window_builder.focused(false),
-                        Err(error) => return Err(error.into()),
-                    };
-                    window_builder
-                        .theme(theme)
-                        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-                        .initialization_script(script)
+                let window_builder = match std::env::var("VOBOOST_GUI_TEST_VISUAL") {
+                    Ok(value) if value == "1" => {
+                        // Keep diagnostic windows ordinary and unfocused; never
+                        // pin them above the user's other applications.
+                        window_builder.focused(false).visible(true)
+                    }
+                    Ok(_) => return Err("VOBOOST_GUI_TEST_VISUAL must be 1 or unset".into()),
+                    Err(std::env::VarError::NotPresent) => window_builder.focused(false),
+                    Err(error) => return Err(error.into()),
                 };
-                window_builder.build()?;
-            }
+                window_builder
+                    .theme(theme)
+                    .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+                    .initialization_script(script)
+            };
+            window_builder.build()?;
 
             Ok(())
         })
@@ -580,6 +525,7 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
             commands::adb::get_devices,
             commands::device_compatibility::inspect_device_compatibility,
             cli_runner::run_device_install,
+            cli_runner::run_device_update,
             cli_runner::run_device_restore,
             cli_runner::run_device_uninstall,
             management::inspect_installer_startup,
@@ -594,9 +540,78 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
             licenses::gui_test_open_licenses,
             request_app_exit,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
-        .run(clipboard::on_event);
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                if app.state::<BackendTransactionState>().prepare_exit().is_err() {
+                    api.prevent_exit();
+                }
+            }
+            clipboard::on_event(app, event);
+        });
+}
+
+async fn run_headless(app: tauri::AppHandle, mode: HeadlessMode, request: ProcessLaunch) -> ! {
+    match mode {
+        HeadlessMode::Install => {
+            cli_runner::run_install(
+                app,
+                request.device_serial,
+                request.force,
+                #[cfg(any(test, feature = "emulator-driver"))]
+                request.emulator_install_acceptance,
+            )
+            .await
+        }
+        HeadlessMode::Update => cli_runner::run_update(app, request.device_serial).await,
+        HeadlessMode::Restore => cli_runner::run_restore(app, request.device_serial).await,
+        HeadlessMode::Uninstall => {
+            cli_runner::run_uninstall(
+                app,
+                request.device_serial,
+                #[cfg(any(test, feature = "emulator-driver"))]
+                request.emulator_cache_recovery_acceptance,
+            )
+            .await
+        }
+        HeadlessMode::Logs => {
+            let directory = request.logs.expect("logs mode requires directory");
+            match logs::download_logs_to(app, directory, request.device_serial).await {
+                Ok(result) => {
+                    println!("{}", result.path);
+                    if let Some(error) = result.failure() {
+                        crate::utils::logger::error(&error);
+                        std::process::exit(1);
+                    }
+                    std::process::exit(0);
+                }
+                Err(error) => {
+                    crate::utils::logger::error(&error);
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(any(test, feature = "emulator-driver"))]
+        HeadlessMode::EmulatorCheck => {
+            commands::emulator_check::run(
+                app,
+                request.emulator_check.expect("emulator check request"),
+                request.device_serial,
+            )
+            .await
+        }
+        HeadlessMode::ObserveNativeCan(cursor) => {
+            commands::observe::run_native_can(app, request.device_serial, cursor).await
+        }
+        HeadlessMode::Observe => commands::observe::run(app, request.device_serial).await,
+        HeadlessMode::Diagnostics => cli_runner::run_diagnostics(app, request.device_serial).await,
+        HeadlessMode::Status => cli_runner::run_status(app, request.device_serial).await,
+        HeadlessMode::Mode(mode) => cli_runner::run_mode(app, request.device_serial, mode).await,
+        HeadlessMode::VerifyPackage => {
+            unreachable!("package verification exits before Tauri initialization")
+        }
+    }
 }
 
 fn packaged_role_root_verification_arguments() -> Option<Result<Vec<std::path::PathBuf>, String>> {
@@ -1479,6 +1494,24 @@ mod command_boundary_tests {
         assert!(early_path.contains("verify_current_package()"));
         assert!(early_path.contains("std::process::exit(0)"));
         assert!(early_path.contains("std::process::exit(1)"));
+    }
+
+    #[test]
+    fn headless_operations_dispatch_without_entering_the_window_event_loop() {
+        let source = include_str!("lib.rs");
+        let entrypoint = source
+            .split_once("fn run_arguments(")
+            .unwrap()
+            .1
+            .split_once("fn packaged_role_root_verification_arguments(")
+            .unwrap()
+            .0;
+        let gui = entrypoint.find(".plugin(tauri_plugin_os::init())").unwrap();
+        let headless = entrypoint
+            .find("tauri::async_runtime::block_on(run_headless(")
+            .expect("headless operations must dispatch directly before GUI setup");
+        assert!(headless < gui);
+        assert!(!entrypoint[gui..].contains("LaunchMode::Headless"));
     }
 
     #[test]

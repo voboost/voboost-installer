@@ -845,6 +845,7 @@ pub enum TransportOperation {
     InspectPendingInstallStage(String),
     InspectUninstallAdmission,
     InspectInstalled,
+    ReadUpdateManifest,
     InspectQnxApplicability,
     ReadBootId,
     EmulatorInstallAdmission,
@@ -1179,9 +1180,9 @@ fn operation_action(bytes: &[u8], requested: &str) -> Result<OperationAction, St
     }
     Ok(match report.outcome.as_str() {
         "running" => OperationAction::Observe(report.transaction_id),
-        "reboot-required" if report.reboot_count > 0 => {
-            OperationAction::Reconnect(report.transaction_id)
-        }
+        // The lifecycle validates the count for each phase. Update counts
+        // completed reboots, so its first request starts at zero.
+        "reboot-required" => OperationAction::Reconnect(report.transaction_id),
         "failed" => OperationAction::RetrySame(report.transaction_id),
         "complete" => OperationAction::Complete(report.transaction_id, report.boot_id),
         _ => return Err("operation.json outcome is invalid".to_string()),
@@ -1369,7 +1370,9 @@ pub fn installed_state(
         logs: health != Health::Unrecoverable && probe.logs_available.unwrap_or(false),
         uninstall: recoverable && matches!(health, Health::Healthy | Health::Degraded),
         upgrade: health == Health::Healthy
-            && version_relation == VersionRelation::Newer
+            && recoverable
+            && matches!(version_relation, VersionRelation::Equal | VersionRelation::Newer)
+            && content_relation == ContentRelation::Different
             && probe.upgrade_compatible.unwrap_or(false),
     };
     Ok(InstalledState::Management {
@@ -1387,34 +1390,91 @@ pub fn installed_state(
     })
 }
 
-/// Strictly parses an installed inspection envelope and returns the verified
-/// product content identity it reports. `Ok(None)` means the probe is valid
-/// but the device could not report a content identity (for example an
-/// unloadable signed manifest or an inspection capability that predates the
-/// field); callers must treat that as unknown, never as a match.
-pub fn validate_reinstall_admission(bytes: &[u8], installer_version: &str) -> Result<(), String> {
-    let state = installed_state(bytes, installer_version, None)?;
+/// Admit a known installed product before staging an offline update.
+pub fn validate_update_admission(bytes: &[u8], installer_version: &str) -> Result<(), String> {
+    match installed_state(bytes, installer_version, None)? {
+        InstalledState::Absent { .. } => return Err("Voboost is absent. Use Install.".into()),
+        InstalledState::Unknown { .. } => {
+            return Err("The installed Voboost could not be verified. Check device status before updating.".into());
+        }
+        InstalledState::Management {
+            version_relation: VersionRelation::Older,
+            ..
+        } => return Err("This package is older than the installed Voboost. Use a current installer.".into()),
+        InstalledState::Management { health: Health::Healthy | Health::Degraded, .. } => (),
+        InstalledState::Management { .. } => {
+            return Err("The installed Voboost cannot be updated in place. Restore or remove it before installing.".into());
+        }
+    }
     let probe: InstalledProbe =
         serde_json::from_slice(bytes).map_err(|_| "invalid installed inspection")?;
-    if matches!(
-        state,
-        InstalledState::Management {
-            health: Health::Healthy | Health::Degraded,
-            version_relation: VersionRelation::Equal | VersionRelation::Newer,
-            ..
-        }
-    ) && matches!(
-        probe.recovery_status,
-        Some(RecoveryStatus::Managed | RecoveryStatus::Recoverable)
-    ) && probe.upgrade_compatible == Some(true)
-        && probe.manifest_sha256.as_deref().is_some_and(lower_hash)
+    if probe.upgrade_compatible != Some(true)
+        || !matches!(probe.recovery_status, Some(RecoveryStatus::Managed | RecoveryStatus::Recoverable))
     {
-        Ok(())
-    } else {
-        Err("installed product does not authorize compatible reinstall".into())
+        return Err("The installed Voboost does not support this update workflow. Use a clean installation.".into());
     }
+    if probe.manifest_sha256.is_none() {
+        return Err("The installed package identity could not be verified. Check device status before updating.".into());
+    }
+    Ok(())
 }
 
+pub fn validate_reinstall_admission(bytes: &[u8], installer_version: &str) -> Result<(), String> {
+    validate_update_admission(bytes, installer_version)
+        .map_err(|_| "installed product does not authorize compatible reinstall".into())
+}
+
+const UPDATE_SIGNATURE_BYTES: usize = 64;
+pub(crate) const UPDATE_MANIFEST_LIMIT: usize =
+    voboost_contract_core::release::MAX_MANIFEST_BYTES + UPDATE_SIGNATURE_BYTES;
+
+pub(crate) fn update_manifest_script() -> String {
+    let limit = voboost_contract_core::release::MAX_MANIFEST_BYTES;
+    let read_limit = limit + 1;
+    format!(
+        r#"root=/data/voboost
+test -d "$root" && test ! -L "$root" || exit 73
+manifest="$root/voboost.json"
+signature="$manifest.sig"
+for file in "$signature" "$manifest"; do
+    test -f "$file" && test ! -L "$file" &&
+        test "$(stat -c '%u:%g:%a:%h' -- "$file")" = '0:0:600:1' || exit 73
+done
+test "$(stat -c '%s' -- "$signature")" = {UPDATE_SIGNATURE_BYTES} &&
+    test "$(stat -c '%s' -- "$manifest")" -le {limit} || exit 73
+head -c {UPDATE_SIGNATURE_BYTES} "$signature" && exec head -c {read_limit} "$manifest""#
+    )
+}
+
+pub(crate) fn verify_offline_update_plan(
+    installed: &[u8],
+    expected_active: &str,
+    candidate: &[u8],
+    key: &[u8; 32],
+    reapply: bool,
+) -> Result<(), String> {
+    use voboost_contract_core::{product_update, release};
+
+    let (signature, manifest) = installed
+        .split_at_checked(UPDATE_SIGNATURE_BYTES)
+        .ok_or("installed update manifest is truncated")?;
+    let active = release::verify_manifest_signature(manifest, signature, key)?;
+    if active.digest()? != expected_active {
+        return Err("The installed product changed during inspection. Run the update again.".into());
+    }
+    // The candidate is the exact manifest already authenticated by VerifiedProduct.
+    let candidate = release::Manifest::parse(candidate)?;
+    product_update::verify_transition(&active.release_identity, &candidate.release_identity, true)?;
+    let changes =
+        product_update::offline_changes(&active.artifacts, &candidate.artifacts, reapply, |artifact| {
+            (&artifact.file, artifact.size, &artifact.sha256)
+        })?;
+    let files: Vec<_> = changes.iter().map(|artifact| artifact.file.as_str()).collect();
+    product_update::verify_offline_plan(&files)
+}
+
+/// Return the verified installed content identity reported by the device.
+/// A missing identity cannot be used to stage an update.
 pub fn installed_content_identity(bytes: &[u8]) -> Result<Option<String>, String> {
     if bytes.is_empty() || bytes.len() > 64 * 1024 || bytes.last() != Some(&b'\n') {
         return Err("installed inspection byte envelope is invalid".to_string());
@@ -3374,7 +3434,9 @@ impl<T: InstallTransport> DeviceCore<T> {
         let bytes = self
             .observe_operation_bounded(serial)
             .map_err(InstallError::from)?;
-        if bytes != b"{\"schemaVersion\":1,\"state\":\"absent\"}\n" {
+        let previous_terminal_report = if bytes == b"{\"schemaVersion\":1,\"state\":\"absent\"}\n" {
+            None
+        } else {
             let action = operation_action(&bytes, "update").map_err(InstallError::from)?;
             if force
                 && !matches!(
@@ -3387,14 +3449,15 @@ impl<T: InstallTransport> DeviceCore<T> {
                 ));
             }
             match action {
-                OperationAction::New => {}
-                OperationAction::Observe(_) | OperationAction::Reconnect(_) => {
+                OperationAction::Observe(transaction) | OperationAction::Reconnect(transaction) => {
                     // A durable update transaction already owns the device;
                     // observe it to completion instead of applying twice.
                     return self.observe_update_to_completion(
                         serial,
                         &requested_manifest_sha256,
+                        &transaction,
                         None,
+                        Some(bytes),
                     );
                 }
                 OperationAction::RetrySame(_) => {
@@ -3403,36 +3466,41 @@ impl<T: InstallTransport> DeviceCore<T> {
                             .to_string(),
                     ));
                 }
-                OperationAction::Complete(transaction, _) if !force => {
-                    let _ = transaction;
+                OperationAction::Complete(transaction, _)
+                    if !force && transaction == transaction_id =>
+                {
                     return self.observe_update_to_completion(
                         serial,
                         &requested_manifest_sha256,
+                        &transaction_id,
                         None,
+                        Some(bytes),
                     );
                 }
-                OperationAction::Complete(_, _) => {}
+                OperationAction::New | OperationAction::Complete(_, _) => Some(bytes.as_slice()),
             }
-        }
-        // No durable operation: an identical installed content identity is
-        // the idempotent no-op for an already-applied kit.
+        };
+        // After absence or an unrelated terminal operation, an identical
+        // installed content identity is an idempotent no-op.
         // Bind reinstall admission and its expected active identity to the
         // same inspection. A second observation may describe another product.
-        let installed = if force {
-            let bytes = self
-                .transport
-                .execute(serial, TransportOperation::InspectInstalled, None)
-                .map_err(InstallError::from)?;
-            validate_reinstall_admission(&bytes, &product.manifest.release_identity)
-                .map_err(InstallError::from)?;
-            installed_content_identity(&bytes)
-        } else {
-            self.installed_content_identity(serial)
-        }
-        .map_err(|reason| InstallError::ContentIdentityUnavailable {
-            requested_manifest_sha256: requested_manifest_sha256.clone(),
-            reason,
+        let inspection = self
+            .transport
+            .execute(serial, TransportOperation::InspectInstalled, None)
+            .map_err(|reason| InstallError::ContentIdentityUnavailable {
+                requested_manifest_sha256: requested_manifest_sha256.clone(),
+                reason,
+            })?;
+        let installed = installed_content_identity(&inspection).map_err(|reason| {
+            InstallError::ContentIdentityUnavailable {
+                requested_manifest_sha256: requested_manifest_sha256.clone(),
+                reason,
+            }
         })?;
+        if force {
+            validate_reinstall_admission(&inspection, &product.manifest.release_identity)
+                .map_err(InstallError::from)?;
+        }
         match installed.as_deref() {
             Some(current) if current == requested_manifest_sha256 && !force => {
                 return Ok(transaction_id);
@@ -3446,11 +3514,27 @@ impl<T: InstallTransport> DeviceCore<T> {
                 });
             }
         }
+        if !force {
+            validate_update_admission(&inspection, &product.manifest.release_identity)
+                .map_err(InstallError::from)?;
+        }
         let expected_active = installed.expect("checked above");
         let same_content = expected_active == requested_manifest_sha256;
         if !force && !same_content {
             transaction_id = offline_update_transaction_id(&requested_manifest_sha256);
         }
+        let installed_manifest = self
+            .transport
+            .execute(serial, TransportOperation::ReadUpdateManifest, None)
+            .map_err(InstallError::from)?;
+        verify_offline_update_plan(
+            &installed_manifest,
+            &expected_active,
+            product.manifest_bytes(),
+            product.public_key(),
+            force,
+        )
+        .map_err(InstallError::from)?;
 
         // Explicit desktop reinstallation has the same first-phase write
         // preparation as a fresh install. /data is nosuid on OEM firmware,
@@ -3497,25 +3581,25 @@ impl<T: InstallTransport> DeviceCore<T> {
             }
             (admission, Ok(_)) => admission,
         };
-        if let Err(error) = admission {
+        let first_report = if let Err(error) = admission {
             // The command may still have been admitted before the transport
             // failed; observe the durable state before failing.
             let observed = self.observe_operation_bounded(serial).ok();
             if observed.as_deref()
-                != Some(b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".as_slice())
+                == Some(b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".as_slice())
             {
-                return self.observe_update_to_completion(
-                    serial,
-                    &requested_manifest_sha256,
-                    force.then_some(transaction_id.as_str()),
-                );
+                return Err(InstallError::Message(error));
             }
-            return Err(InstallError::Message(error));
-        }
+            observed
+        } else {
+            None
+        };
         self.observe_update_to_completion(
             serial,
             &requested_manifest_sha256,
-            force.then_some(transaction_id.as_str()),
+            &transaction_id,
+            previous_terminal_report,
+            first_report,
         )
     }
 
@@ -3523,14 +3607,19 @@ impl<T: InstallTransport> DeviceCore<T> {
         &mut self,
         serial: &DeviceSerial,
         requested_manifest_sha256: &str,
-        expected_transaction: Option<&str>,
+        expected_transaction: &str,
+        previous_terminal_report: Option<&[u8]>,
+        mut first_report: Option<Vec<u8>>,
     ) -> Result<String, InstallError> {
         let mut observer = OperationObserver::new("update");
         let mut last_accepted_report: Option<Vec<u8>> = None;
         let mut budget = WaitBudget::operation();
         let mut last_reason = "typed operation absence was observed".to_string();
         loop {
-            let bytes = match self.observe_operation_with_budget(serial, budget) {
+            let report = first_report
+                .take()
+                .map_or_else(|| self.observe_operation_with_budget(serial, budget), Ok);
+            let bytes = match report {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     last_reason = error;
@@ -3552,22 +3641,24 @@ impl<T: InstallTransport> DeviceCore<T> {
                     "update admission reconnect deadline expired: {last_reason}"
                 )));
             }
-            if let Some(expected) = expected_transaction {
-                let report = operation_report(&bytes).map_err(InstallError::from)?;
-                if report.transaction_id != expected {
-                    if report.outcome != "complete" {
-                        return Err(InstallError::Message(
-                            "reinstall transaction changed during observation".into(),
-                        ));
-                    }
-                    if let Some(pause) = budget.pause() {
-                        self.transport.pause_for(pause);
-                        continue;
-                    }
-                    return Err(InstallError::Message(
-                        "reinstall admission was not observed".into(),
-                    ));
+            // Admission can leave the exact previous completion visible until
+            // the new transaction publishes its first valid report.
+            if observer.transaction_id().is_none()
+                && previous_terminal_report == Some(bytes.as_slice())
+            {
+                if let Some(pause) = budget.pause() {
+                    self.transport.pause_for(pause);
+                    continue;
                 }
+                return Err(InstallError::Message(
+                    "update admission was not observed".into(),
+                ));
+            }
+            let report = operation_report(&bytes).map_err(InstallError::from)?;
+            if report.operation != "update" || report.transaction_id != expected_transaction {
+                return Err(InstallError::Message(
+                    "update transaction changed during observation".into(),
+                ));
             }
             let action = operation_action(&bytes, "update").map_err(InstallError::from)?;
             let duplicate = last_accepted_report.as_deref() == Some(bytes.as_slice());
@@ -3582,6 +3673,9 @@ impl<T: InstallTransport> DeviceCore<T> {
                     self.prepare_connection_bounded(serial)?;
                     self.transport
                         .execute(serial, TransportOperation::EnforceSelinux, None)?;
+                    if report.phase == "update-product-rolled-back" {
+                        return Err(InstallError::Message("update operation rolled back".into()));
+                    }
                     let installed = self.installed_content_identity(serial).map_err(|reason| {
                         InstallError::ContentIdentityUnavailable {
                             requested_manifest_sha256: requested_manifest_sha256.to_string(),
@@ -3602,7 +3696,6 @@ impl<T: InstallTransport> DeviceCore<T> {
                     };
                 }
                 OperationAction::RetrySame(_) => {
-                    let report = operation_report(&bytes).map_err(InstallError::from)?;
                     return Err(InstallError::Message(
                         report
                             .error
@@ -4280,6 +4373,9 @@ impl DeviceTransport for LinuxAdbAuthority {
                 "-c",
                 "root=/data/voboost; package=$(pm path ru.voboost 2>/dev/null); if test ! -e \"$root\" && test ! -L \"$root\" && test -z \"$package\"; then printf '%s\\n' '{\"schemaVersion\":1,\"installed\":false}'; else exec /data/voboost/voboost-inject --inspect-installed; fi",
             ]),
+            TransportOperation::ReadUpdateManifest => strings(&[
+                "shell", "-T", "sh", "-c", &update_manifest_script(),
+            ]),
             TransportOperation::InspectQnxApplicability => {
                 strings(&["shell", "-T", "sh", "-c", qnx_absence_profile::READ_PROPERTIES])
             }
@@ -4373,6 +4469,7 @@ impl DeviceTransport for LinuxAdbAuthority {
             | TransportOperation::PrivilegedDiagnosticBundle => 48 * 1024 * 1024,
             TransportOperation::ObserveNativeCan(_) => crate::native_can_observation::MAX_OUTPUT,
             TransportOperation::Observe => crate::observe_core::MAX_WIRE_BYTES,
+            TransportOperation::ReadUpdateManifest => UPDATE_MANIFEST_LIMIT,
             _ => 64 * 1024,
         };
         let deadline = transport_deadline(&operation).min(remaining);
@@ -4475,6 +4572,7 @@ fn transport_operation_id(operation: TransportOperation) -> &'static str {
         TransportOperation::ObserveNativeCan(_) => "observe-native-can",
         TransportOperation::WaitForNativeCan => "wait-for-native-can",
         TransportOperation::InspectInstalled => "inspect-installed",
+        TransportOperation::ReadUpdateManifest => "read-update-manifest",
         TransportOperation::InspectQnxApplicability => "inspect-qnx-applicability",
         TransportOperation::ReadBootId => "read-boot-id",
         TransportOperation::RequestStartupMode(_) => "request-startup-mode",
@@ -4993,6 +5091,7 @@ mod tests {
         start_server_errors: VecDeque<String>,
         inspections: VecDeque<Vec<u8>>,
         admission_rejection: Option<String>,
+        update_manifest: Vec<u8>,
     }
 
     impl DeviceTransport for FakeInstallTransport {
@@ -5067,6 +5166,9 @@ mod tests {
                     .inspections
                     .pop_front()
                     .ok_or_else(|| "fake installed inspection exhausted".to_string());
+            }
+            if operation == TransportOperation::ReadUpdateManifest {
+                return Ok(self.update_manifest.clone());
             }
             Ok(Vec::new())
         }
@@ -5787,8 +5889,12 @@ mod tests {
         std::path::PathBuf,
         crate::product_core::VerifiedProduct<crate::product_core::DirectoryArtifactSource>,
     ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT_FIXTURE_ID: AtomicUsize = AtomicUsize::new(0);
+        let fixture_id = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!(
-            "voboost-device-core-product-{}-{}",
+            "voboost-device-core-product-{}-{}-{fixture_id}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -6735,6 +6841,7 @@ esac
                 Some("inspect-operation failed: adb: device offline".to_string()),
             ]),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::from([installed_probe_bytes(Some(
                 &product
                     .identity(crate::product_core::MANIFEST_NAME)
@@ -6852,6 +6959,7 @@ esac
                 injected_errors: VecDeque::new(),
                 inspection_errors: VecDeque::new(),
                 start_server_errors: VecDeque::new(),
+                update_manifest: Vec::new(),
                 inspections,
             };
             let mut core = DeviceCore::new(transport);
@@ -7042,6 +7150,52 @@ esac
         offline_update_transaction_id(manifest_sha256)
     }
 
+    fn signed_update_manifest(
+        candidate: &[u8],
+        different_file: Option<&str>,
+    ) -> (String, Vec<u8>) {
+        let mut manifest = voboost_contract_core::release::Manifest::parse(candidate).unwrap();
+        if let Some(file) = different_file {
+            let artifact = manifest.artifacts.iter_mut().find(|item| item.file == file).unwrap();
+            artifact.size += 1;
+        }
+        let bytes = manifest.canonical_bytes().unwrap();
+        let key = SigningKey::from_bytes(&[71; 32]);
+        let mut response = key.sign(&bytes).to_bytes().to_vec();
+        response.extend_from_slice(&bytes);
+        (manifest.digest().unwrap(), response)
+    }
+
+    #[test]
+    fn update_preflight_rejects_an_unproved_or_unsupported_plan_before_writing() {
+        let (root, product) = test_product();
+        let (identity, unsupported) =
+            signed_update_manifest(product.manifest_bytes(), Some("voboost-app.apk"));
+        let mut tampered = unsupported.clone();
+        tampered[0] ^= 1;
+        for (bytes, installed) in [
+            (unsupported.clone(), identity),
+            (unsupported, "a".repeat(64)),
+            (tampered, "a".repeat(64)),
+        ] {
+            let transport = FakeInstallTransport {
+                reports: VecDeque::from([b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec()]),
+                inspections: VecDeque::from([installed_probe_bytes(Some(&installed))]),
+                update_manifest: bytes,
+                ..Default::default()
+            };
+            let mut core = DeviceCore::new(transport);
+            assert!(core.update(&DeviceSerial::parse("vehicle-1".into()).unwrap(), &product).is_err());
+            assert!(core.transport.operations.contains(&TransportOperation::ReadUpdateManifest));
+            assert!(!core.transport.operations.contains(&TransportOperation::Remount));
+            assert!(!core.transport.operations.contains(&TransportOperation::RelaxSelinux));
+            assert!(core.transport.prepared.is_empty());
+            assert!(core.transport.uploads.is_empty());
+        }
+        drop(product);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn update_with_identical_installed_content_is_a_mutatless_noop() {
         let (root, product) = test_product();
@@ -7063,6 +7217,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::from([installed_probe_bytes(Some(&requested))]),
         };
         let mut core = DeviceCore::new(transport);
@@ -7079,6 +7234,50 @@ esac
             .any(|operation| matches!(operation, TransportOperation::ApplyOfflineUpdate { .. })));
         drop(product);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incompatible_update_is_rejected_before_preparation_or_upload() {
+        let (root, product) = test_product();
+        let installed = installed_probe_bytes(Some(&"a".repeat(64)));
+        let mut probe: InstalledProbe = serde_json::from_slice(&installed).unwrap();
+        probe.upgrade_compatible = Some(false);
+        let mut inspection = serde_json::to_vec(&probe).unwrap();
+        inspection.push(b'\n');
+
+        let mut transport = FakeInstallTransport::default();
+        transport
+            .reports
+            .push_back(b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec());
+        transport.inspections.push_back(inspection);
+        let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
+        let mut core = DeviceCore::new(transport);
+
+        let error = core.update(&serial, &product).unwrap_err();
+        assert!(error.to_string().contains("Use a clean installation"));
+        assert!(core.transport.prepared.is_empty());
+        assert!(core.transport.uploads.is_empty());
+        drop(product);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn management_offers_update_for_verified_different_content_including_the_same_release() {
+        let installed = "a".repeat(64);
+        let candidate = "b".repeat(64);
+        let probe = installed_probe_bytes(Some(&installed));
+        for (version, requested, allowed) in [
+            ("1.0.0-beta1", Some(candidate.as_str()), true),
+            ("1.0.0-beta2", Some(candidate.as_str()), true),
+            ("1.0.0-alpha1", Some(candidate.as_str()), false),
+            ("1.0.0-beta1", Some(installed.as_str()), false),
+            ("1.0.0-beta2", None, false),
+        ] {
+            match installed_state(&probe, version, requested).unwrap() {
+                InstalledState::Management { actions, .. } => assert_eq!(actions.upgrade, allowed),
+                other => panic!("expected management state: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -7138,6 +7337,7 @@ esac
         let mut snapshot = serde_json::to_vec(&degraded).unwrap();
         snapshot.push(b'\n');
         let mut transport = FakeInstallTransport::default();
+        transport.update_manifest = signed_update_manifest(product.manifest_bytes(), None).1;
         transport
             .reports
             .push_back(b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec());
@@ -7171,9 +7371,11 @@ esac
             .identity(crate::product_core::MANIFEST_NAME)
             .unwrap()
             .1;
-        let previous = "c".repeat(64);
+        let (previous, update_manifest) =
+            signed_update_manifest(product.manifest_bytes(), Some("agent-common.dex"));
         assert_ne!(previous, requested);
         let mut transport = FakeInstallTransport::default();
+        transport.update_manifest = update_manifest;
         transport
             .reports
             .push_back(b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec());
@@ -7258,6 +7460,7 @@ esac
         let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
         let old = offline_tx(&requested);
         let mut transport = FakeInstallTransport::default();
+        transport.update_manifest = signed_update_manifest(product.manifest_bytes(), None).1;
         transport.reports = VecDeque::from([
             workflow_report(
                 "update",
@@ -7322,7 +7525,8 @@ esac
             .identity(crate::product_core::MANIFEST_NAME)
             .unwrap()
             .1;
-        let expected = "f".repeat(64);
+        let (expected, update_manifest) =
+            signed_update_manifest(product.manifest_bytes(), Some("agent-common.dex"));
         let admission = TransportOperation::ApplyOfflineUpdate {
             expected_active_manifest_sha256: expected.clone(),
             staged_transaction_id: offline_tx(&requested),
@@ -7334,6 +7538,7 @@ esac
             admission.clone(),
         ] {
             let mut transport = FakeInstallTransport::default();
+            transport.update_manifest = update_manifest.clone();
             transport.reports = VecDeque::from([
                 b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec(),
                 b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec(),
@@ -7371,7 +7576,8 @@ esac
             .identity(crate::product_core::MANIFEST_NAME)
             .unwrap()
             .1;
-        let expected = "f".repeat(64);
+        let (expected, update_manifest) =
+            signed_update_manifest(product.manifest_bytes(), Some("agent-common.dex"));
         let transaction = offline_tx(&requested);
         let admission = TransportOperation::ApplyOfflineUpdate {
             expected_active_manifest_sha256: expected.clone(),
@@ -7386,6 +7592,7 @@ esac
             0,
         );
         let mut transport = FakeInstallTransport::default();
+        transport.update_manifest = update_manifest;
         transport.reports = VecDeque::from([
             b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec(),
             completed.clone(),
@@ -7446,6 +7653,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::from([installed_probe_bytes(None)]),
         };
         let mut core = DeviceCore::new(transport);
@@ -7463,37 +7671,161 @@ esac
 
     #[test]
     fn update_stages_applies_once_and_verifies_completed_content() {
+        verify_update_after_previous_operation(false);
+    }
+
+    #[test]
+    fn update_can_follow_a_completed_update_for_another_candidate() {
+        verify_update_after_previous_operation(true);
+    }
+
+    #[test]
+    fn update_rejects_a_changed_previous_receipt_before_the_candidate_starts() {
+        verify_update_rejects_foreign_receipt(false, false);
+    }
+
+    #[test]
+    fn update_rejects_the_previous_receipt_after_the_candidate_starts() {
+        verify_update_rejects_foreign_receipt(true, false);
+    }
+
+    #[test]
+    fn update_checks_the_first_receipt_after_losing_the_admission_response() {
+        verify_update_rejects_foreign_receipt(false, true);
+    }
+
+    // A byte-identical prior completion can linger after apply until the new
+    // update reports progress. Any other foreign receipt ends observation.
+    fn verify_update_rejects_foreign_receipt(candidate_started: bool, admission_lost: bool) {
+        let (root, product) = test_product();
+        let requested = product
+            .identity(crate::product_core::MANIFEST_NAME)
+            .unwrap()
+            .1;
+        let (previous, update_manifest) =
+            signed_update_manifest(product.manifest_bytes(), Some("agent-common.dex"));
+        let transaction = offline_tx(&requested);
+        let boot = "00000000-0000-0000-0000-000000000001";
+        let prior = workflow_report(
+            "update",
+            "update-product-complete",
+            "complete",
+            &offline_tx(&previous),
+            boot,
+            0,
+        );
+        let running = workflow_report(
+            "update",
+            "update-product-copying",
+            "running",
+            &transaction,
+            boot,
+            0,
+        );
+        let mut reports = VecDeque::from([prior.clone()]);
+        if candidate_started {
+            reports.push_back(running.clone());
+            reports.push_back(prior);
+        } else {
+            let mut changed = operation_report(&prior).unwrap();
+            changed.boot_id = "00000000-0000-0000-0000-000000000002".into();
+            reports.push_back(operation_bytes(&changed));
+            reports.push_back(running);
+        }
+        reports.push_back(workflow_report(
+            "update",
+            "update-product-complete",
+            "complete",
+            &transaction,
+            boot,
+            0,
+        ));
+        let admission = TransportOperation::ApplyOfflineUpdate {
+            expected_active_manifest_sha256: previous.clone(),
+            staged_transaction_id: transaction,
+        };
+        let mut transport = FakeInstallTransport {
+            reports,
+            update_manifest,
+            inspections: VecDeque::from([
+                installed_probe_bytes(Some(&previous)),
+                installed_probe_bytes(Some(&requested)),
+            ]),
+            ..Default::default()
+        };
+        if admission_lost {
+            transport
+                .injected_errors
+                .push_back((admission.clone(), "admission response lost".into()));
+        }
+        let mut core = DeviceCore::new(transport);
+        let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
+        let result = core.update(&serial, &product);
+        drop(product);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            result,
+            Err(InstallError::Message(
+                "update transaction changed during observation".into(),
+            ))
+        );
+        assert_eq!(core.transport.inspections.len(), 1);
+        assert_eq!(
+            core.transport
+                .operations
+                .iter()
+                .filter(|op| **op == admission)
+                .count(),
+            1
+        );
+    }
+
+    fn verify_update_after_previous_operation(previous_update_complete: bool) {
         let (root, product) = test_product();
         let requested = product
             .identity(crate::product_core::MANIFEST_NAME)
             .unwrap()
             .1;
         let transaction = offline_tx(&requested);
-        let stale = "9".repeat(64);
+        let (stale, update_manifest) =
+            signed_update_manifest(product.manifest_bytes(), Some("agent-common.dex"));
         let serial = DeviceSerial::parse("vehicle-1".to_string()).unwrap();
         let boot = "00000000-0000-0000-0000-000000000001";
+        let mut reports = if previous_update_complete {
+            let prior = workflow_report(
+                "update",
+                "update-product-complete",
+                "complete",
+                &offline_tx(&stale),
+                boot,
+                0,
+            );
+            VecDeque::from([prior.clone(), prior])
+        } else {
+            VecDeque::from([b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec()])
+        };
+        reports.extend([
+            workflow_report(
+                "update",
+                "update-product-copying",
+                "running",
+                &transaction,
+                boot,
+                0,
+            ),
+            workflow_report(
+                "update",
+                "update-product-complete",
+                "complete",
+                &transaction,
+                boot,
+                0,
+            ),
+        ]);
         let transport = FakeInstallTransport {
             admission_rejection: None,
             devices: Vec::new(),
-            reports: VecDeque::from([
-                b"{\"schemaVersion\":1,\"state\":\"absent\"}\n".to_vec(),
-                workflow_report(
-                    "update",
-                    "update-product-copying",
-                    "running",
-                    &transaction,
-                    boot,
-                    0,
-                ),
-                workflow_report(
-                    "update",
-                    "update-product-complete",
-                    "complete",
-                    &transaction,
-                    boot,
-                    0,
-                ),
-            ]),
+            reports,
             absence: Vec::new(),
             boot_id: Vec::new(),
             operations: Vec::new(),
@@ -7503,6 +7835,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest,
             inspections: VecDeque::from([
                 installed_probe_bytes(Some(&stale)),
                 installed_probe_bytes(Some(&requested)),
@@ -7510,6 +7843,7 @@ esac
         };
         let mut core = DeviceCore::new(transport);
         assert_eq!(core.update(&serial, &product).unwrap(), transaction);
+        assert!(core.transport.reports.is_empty());
         let staged_files = core.transport.uploads.len();
         assert!(staged_files >= 2, "closure must be staged");
         assert_eq!(core.transport.prepared, std::slice::from_ref(&transaction));
@@ -7541,6 +7875,16 @@ esac
 
     #[test]
     fn update_resume_of_a_running_transaction_never_applies_twice() {
+        verify_update_resume(false);
+    }
+
+    #[test]
+    fn update_resume_rejects_a_regressed_report_for_the_adopted_transaction() {
+        verify_update_resume(true);
+    }
+
+    // The preflight report supplies the first phase for an adopted update.
+    fn verify_update_resume(regressed: bool) {
         let (root, product) = test_product();
         let requested = product
             .identity(crate::product_core::MANIFEST_NAME)
@@ -7549,40 +7893,52 @@ esac
         let transaction = offline_tx(&requested);
         let serial = DeviceSerial::parse("vehicle-1".to_string()).unwrap();
         let boot = "00000000-0000-0000-0000-000000000001";
+        let mut reports = VecDeque::from([workflow_report(
+            "update",
+            "update-product-pending",
+            "running",
+            &transaction,
+            boot,
+            0,
+        )]);
+        if regressed {
+            reports.push_back(workflow_report(
+                "update",
+                "update-product-copying",
+                "running",
+                &transaction,
+                boot,
+                0,
+            ));
+        }
+        reports.push_back(workflow_report(
+            "update",
+            "update-product-complete",
+            "complete",
+            &transaction,
+            boot,
+            0,
+        ));
         let transport = FakeInstallTransport {
-            admission_rejection: None,
-            devices: Vec::new(),
-            reports: VecDeque::from([
-                workflow_report(
-                    "update",
-                    "update-product-copying",
-                    "running",
-                    &transaction,
-                    boot,
-                    0,
-                ),
-                workflow_report(
-                    "update",
-                    "update-product-complete",
-                    "complete",
-                    &transaction,
-                    boot,
-                    0,
-                ),
-            ]),
-            absence: Vec::new(),
-            boot_id: Vec::new(),
-            operations: Vec::new(),
-            prepared: Vec::new(),
-            uploads: Vec::new(),
-            seal: None,
-            injected_errors: VecDeque::new(),
-            inspection_errors: VecDeque::new(),
-            start_server_errors: VecDeque::new(),
+            reports,
             inspections: VecDeque::from([installed_probe_bytes(Some(&requested))]),
+            ..Default::default()
         };
         let mut core = DeviceCore::new(transport);
-        assert_eq!(core.update(&serial, &product).unwrap(), transaction);
+        let result = core.update(&serial, &product);
+        drop(product);
+        std::fs::remove_dir_all(root).unwrap();
+        if regressed {
+            assert_eq!(
+                result,
+                Err(InstallError::Message(
+                    "device operation status regressed".into()
+                ))
+            );
+            assert_eq!(core.transport.inspections.len(), 1);
+        } else {
+            assert_eq!(result.unwrap(), transaction);
+        }
         assert!(core.transport.prepared.is_empty());
         assert!(core.transport.uploads.is_empty());
         assert!(!core
@@ -7590,8 +7946,142 @@ esac
             .operations
             .iter()
             .any(|operation| matches!(operation, TransportOperation::ApplyOfflineUpdate { .. })));
+    }
+
+    // An accepted update reboot request stays under device ownership. The
+    // first post-reboot report must advance the epoch and change the boot ID.
+    #[test]
+    fn update_observation_adopts_first_native_and_system_reboot_requests() {
+        let (root, product) = test_product();
+        let requested = product
+            .identity(crate::product_core::MANIFEST_NAME)
+            .unwrap()
+            .1;
+        let transaction = offline_tx(&requested);
+        let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
+        let before = "00000000-0000-0000-0000-000000000001";
+        let after = "00000000-0000-0000-0000-000000000002";
+        for phase in [
+            "update-product-native-reboot-required",
+            "update-product-system-reboot-required",
+        ] {
+            let request =
+                workflow_report("update", phase, "reboot-required", &transaction, before, 0);
+            let transport = FakeInstallTransport {
+                reports: VecDeque::from([
+                    request.clone(),
+                    request,
+                    workflow_report(
+                        "update",
+                        "update-product-complete",
+                        "complete",
+                        &transaction,
+                        after,
+                        1,
+                    ),
+                ]),
+                inspections: VecDeque::from([installed_probe_bytes(Some(&requested))]),
+                ..Default::default()
+            };
+            let mut core = DeviceCore::new(transport);
+            let result = core.update(&serial, &product);
+            assert_eq!(result.as_ref(), Ok(&transaction), "{phase}");
+            assert!(core.transport.prepared.is_empty());
+            assert!(core.transport.uploads.is_empty());
+            assert!(!core.transport.operations.iter().any(|operation| matches!(
+                operation,
+                TransportOperation::ApplyOfflineUpdate { .. } | TransportOperation::Reboot
+            )));
+        }
         drop(product);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // A correlated rollback ends the request without confirming that the kit
+    // was applied. Identical manifest bytes are possible on a forced reapply.
+    #[test]
+    fn update_observation_reports_rollback_when_installed_content_matches() {
+        let transaction = "a".repeat(64);
+        let requested = "b".repeat(64);
+        let boot = "00000000-0000-0000-0000-000000000001";
+        let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
+        let running = workflow_report(
+            "update",
+            "update-product-generation-switched",
+            "running",
+            &transaction,
+            boot,
+            0,
+        );
+        let rolled_back = workflow_report(
+            "update",
+            "update-product-rolled-back",
+            "complete",
+            &transaction,
+            boot,
+            0,
+        );
+        let transport = FakeInstallTransport {
+            reports: VecDeque::from([rolled_back]),
+            inspections: VecDeque::from([installed_probe_bytes(Some(&requested))]),
+            ..Default::default()
+        };
+        let mut core = DeviceCore::new(transport);
+        let result = core.observe_update_to_completion(
+            &serial,
+            &requested,
+            &transaction,
+            None,
+            Some(running),
+        );
+        assert!(
+            matches!(result, Err(InstallError::Message(ref message)) if message.contains("rolled back")),
+            "{result:?}"
+        );
+        assert!(core
+            .transport
+            .operations
+            .contains(&TransportOperation::EnforceSelinux));
+        assert!(!core
+            .transport
+            .operations
+            .contains(&TransportOperation::InspectInstalled));
+    }
+
+    #[test]
+    fn update_reuses_the_preflight_completion_and_checks_installed_identity() {
+        let (root, product) = test_product();
+        let requested = product
+            .identity(crate::product_core::MANIFEST_NAME)
+            .unwrap()
+            .1;
+        let transaction = offline_tx(&requested);
+        let report = workflow_report(
+            "update",
+            "update-product-complete",
+            "complete",
+            &transaction,
+            "00000000-0000-0000-0000-000000000001",
+            0,
+        );
+        let transport = FakeInstallTransport {
+            reports: VecDeque::from([report.clone(), report]),
+            inspections: VecDeque::from([installed_probe_bytes(Some(&requested))]),
+            ..Default::default()
+        };
+        let mut core = DeviceCore::new(transport);
+        let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
+        let result = core.update(&serial, &product);
+        drop(product);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(result.unwrap(), transaction);
+        assert_eq!(core.transport.reports.len(), 1);
+        assert!(core.transport.inspections.is_empty());
+        assert!(core
+            .transport
+            .operations
+            .contains(&TransportOperation::EnforceSelinux));
+        assert!(core.transport.prepared.is_empty());
     }
 
     #[test]
@@ -7613,6 +8103,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::from(["adb server unavailable".to_string()]),
+            update_manifest: Vec::new(),
             inspections: VecDeque::new(),
         };
         let mut core = DeviceCore::new(transport);
@@ -7699,6 +8190,7 @@ esac
                 Some("inspect-operation failed: adb: device offline".to_string()),
             ]),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::new(),
         };
         let mut core = DeviceCore::new(transport);
@@ -7742,6 +8234,7 @@ esac
             )]),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::new(),
         };
         let mut core = DeviceCore::new(wrong_install);
@@ -7787,6 +8280,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::new(),
         };
         let mut core = DeviceCore::new(transport);
@@ -7867,6 +8361,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::new(),
         };
         let mut core = DeviceCore::new(transport);
@@ -8537,6 +9032,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             // Preflight and ordinary admission independently confirm installed identity.
             inspections: VecDeque::from([healthy_probe("1.0.0"), healthy_probe("1.0.0")]),
         };
@@ -8611,6 +9107,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::from([b"{\"schemaVersion\":1,\"installed\":false}\n".to_vec()]),
         };
         let mut core = DeviceCore::new(transport);
@@ -8666,6 +9163,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             inspections: VecDeque::from([b"{\"schemaVersion\":1,\"installed\":false}\n".to_vec()]),
         };
         let mut core = DeviceCore::new(transport);
@@ -8719,6 +9217,7 @@ esac
             injected_errors: VecDeque::new(),
             inspection_errors: VecDeque::new(),
             start_server_errors: VecDeque::new(),
+            update_manifest: Vec::new(),
             // Preflight and ordinary admission independently confirm installed identity.
             inspections: VecDeque::from([healthy_probe("1.0.0"), healthy_probe("1.0.0")]),
         };

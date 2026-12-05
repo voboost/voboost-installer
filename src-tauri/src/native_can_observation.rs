@@ -104,7 +104,7 @@ pub(crate) fn parse(bytes: &str, after: u64) -> Result<Value, String> {
     {
         return Err("native CAN terminal or gap contract differs".into());
     }
-    if result.first_target_frames.len() > 3 {
+    if result.first_target_frames.len() > 4 {
         return Err("native CAN initial frames exceed their bound".into());
     }
     let mut initial_types = std::collections::BTreeSet::new();
@@ -115,7 +115,8 @@ pub(crate) fn parse(bytes: &str, after: u64) -> Result<Value, String> {
         let raw = &frame.frame_hex;
         if raw.len() != 20
             || !hex(raw)
-            || !matches!(&raw[..4], "6a08" | "7308" | "9a08")
+            || !matches!(&raw[..4], "6a08" | "7308" | "9a08" | "7108")
+            || raw.starts_with("7108") && u8::from_str_radix(&raw[4..6], 16).is_ok_and(|byte| byte & 0x10 != 0)
             || !initial_types.insert(&raw[..2])
             || seq == 0
             || seq > latest
@@ -182,6 +183,8 @@ mod tests {
         assert!(parse(&input.to_string(), 0).is_err());
         input["firstTargetFrames"][0]["receiverEpoch"] = "1".into();
         input["firstTargetFrames"][0]["frameHex"] = "71080000000000000000".into();
+        assert!(parse(&input.to_string(), 0).is_ok());
+        input["firstTargetFrames"][0]["frameHex"] = "71081000000000000000".into();
         assert!(parse(&input.to_string(), 0).is_err());
     }
     #[test]

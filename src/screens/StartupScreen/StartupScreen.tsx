@@ -7,11 +7,12 @@ import { requestAppExit } from '../../services/platform';
 import './StartupScreen.css';
 
 interface StartupScreenProps {
+    clusterPending?: boolean;
     diagnostic?: string | null;
     onRetry?: () => void;
 }
 
-export function StartupScreen({ diagnostic, onRetry }: StartupScreenProps) {
+export function StartupScreen({ clusterPending, diagnostic, onRetry }: StartupScreenProps) {
     const { t } = useTranslation();
     return (
         <div className="startup-screen">
@@ -25,7 +26,7 @@ export function StartupScreen({ diagnostic, onRetry }: StartupScreenProps) {
                             {t('common.exit')}
                         </Button>
                         <LogControls />
-                        {diagnostic && onRetry && (
+                        {(clusterPending || diagnostic) && onRetry && (
                             <Button appearance="primary" size="large" onClick={onRetry}>
                                 {t('inspection.retry')}
                             </Button>
@@ -34,7 +35,21 @@ export function StartupScreen({ diagnostic, onRetry }: StartupScreenProps) {
                 }
             >
                 <div className="startup-screen__body">
-                    {diagnostic ? (
+                    {clusterPending ? (
+                        <>
+                            <h1>
+                                <Text size={700} weight="semibold">
+                                    {t('inspection.clusterPending')}
+                                </Text>
+                            </h1>
+                            <Text role="status">{t('inspection.androidInstalled')}</Text>
+                            {diagnostic && (
+                                <MessageBar intent="warning">
+                                    <MessageBarBody>{diagnostic}</MessageBarBody>
+                                </MessageBar>
+                            )}
+                        </>
+                    ) : diagnostic ? (
                         <>
                             <h1>
                                 <Text size={700} weight="semibold">

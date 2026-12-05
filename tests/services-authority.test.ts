@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     getDevices,
     runDeviceInstall,
+    runDeviceUpdate,
     runRestore,
     runUninstall,
     startAdbServer,
@@ -20,11 +21,12 @@ const invokeMock = vi.mocked(invoke);
 describe('frontend authority adapters', () => {
     beforeEach(() => invokeMock.mockReset());
 
-    it('exposes only the closed install, restore, and uninstall command shapes', async () => {
+    it('exposes only the closed install, update, restore, and uninstall command shapes', async () => {
         invokeMock.mockResolvedValue(undefined);
 
         await startAdbServer();
         await runDeviceInstall('vehicle-1');
+        await runDeviceUpdate('vehicle-1');
         await runRestore('vehicle-1');
         await runUninstall('vehicle-1');
 
@@ -37,6 +39,7 @@ describe('frontend authority adapters', () => {
                     force: false,
                 },
             ],
+            ['run_device_update', { deviceSerial: 'vehicle-1' }],
             ['run_device_restore', { deviceSerial: 'vehicle-1' }],
             ['run_device_uninstall', { deviceSerial: 'vehicle-1' }],
         ]);

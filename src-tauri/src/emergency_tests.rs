@@ -872,7 +872,7 @@ getprop() { if test "$1" = sys.boot_completed; then echo 1; fi; }
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// The exact OEM absence verdicts (silent pm exit 1, appops 255 "No UID",
+/// The exact OEM absence verdicts (empty global inventory, appops 255 "No UID",
 /// empty getprop, no unreadable live process) still publish the all-absent
 /// receipt the uninstall flow fast-path relies on.
 #[test]
@@ -904,6 +904,42 @@ getprop() { if test "$1" = sys.boot_completed; then echo 1; fi; }
         "policy",
     ] {
         assert!(observer_check(&output, name), "{name} must stay absent");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn observer_requires_no_global_registration_when_package_is_absent_for_user_zero() {
+    let root = fixture();
+    for (global_output, diagnostics, absent) in [
+        ("package:ru.voboost", "", false),
+        ("package:ru.voboost.translation.setting", "", true),
+        ("Package service unavailable", "", false),
+        ("", "Package service unavailable", false),
+    ] {
+        let output = run_observer(
+            &root,
+            &format!(
+                r#"
+pm() {{
+  case "$*" in
+    'list packages -u --user 0 ru.voboost')
+      printf '%s' '{global_output}'
+      printf '%s' '{diagnostics}' >&2
+      return 0;;
+    'list packages -u ru.voboost.translation') return 0;;
+    *) return 1;;
+  esac
+}}
+getprop() {{ if test "$1" = sys.boot_completed; then echo 1; fi; }}
+"#
+            ),
+        );
+        assert_eq!(
+            observer_check(&output, "package"),
+            absent,
+            "{global_output} {diagnostics}"
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -22,9 +22,9 @@ pub use diagnostic_collection::{
 #[cfg(feature = "desktop")]
 pub use diagnostic_collection::{transport_reason, DiagnosticResult};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "emulator-driver"))]
 pub use crate::log_stream::parse_export;
-#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+#[cfg(any(test, feature = "emulator-driver", all(target_os = "macos", voboost_native_adb)))]
 pub use crate::log_stream::MAX_STREAM_BYTES;
 pub use crate::log_stream::{HostEnvelope, ParsedExport};
 

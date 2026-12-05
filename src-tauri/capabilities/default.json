@@ -18,6 +18,7 @@
         "allow-get-devices",
         "allow-inspect-device-compatibility",
         "allow-run-device-install",
+        "allow-run-device-update",
         "allow-run-device-restore",
         "allow-run-device-uninstall",
         "allow-inspect-installer-startup",

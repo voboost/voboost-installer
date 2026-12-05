@@ -121,6 +121,24 @@ describe('operation and diagnostic screens', () => {
         expect(screen.getByText(/restore-failed: policy identity changed/u)).toBeVisible();
     });
 
+    it('keeps partial uninstall cleanup visible until the user checks again', async () => {
+        const inspection: typeof failedOperation = {
+            ...failedOperation,
+            operation: { ...failedOperation.operation, operation: 'uninstall' },
+        };
+        const onRefresh = vi.fn().mockResolvedValue(undefined);
+        services.retryCurrentOperation.mockResolvedValue({ state: 'partial' });
+        render(provider(<CurrentOperationScreen inspection={inspection} onRefresh={onRefresh} />));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+        expect(await screen.findByText(i18n.t('uninstall.partial'))).toBeVisible();
+        expect(onRefresh).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+        await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+    });
+
     it('shows retry failure without replacing the current operation facts', async () => {
         services.retryCurrentOperation.mockRejectedValue(new Error('retry was not admitted'));
         render(

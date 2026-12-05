@@ -1,16 +1,16 @@
 //! Canonical device log-stream consumer, independent of GUI and archive publication.
-#[cfg(test)]
+#[cfg(any(test, feature = "emulator-driver"))]
 use serde::Deserialize;
 use serde::Serialize;
-#[cfg(test)]
+#[cfg(any(test, feature = "emulator-driver"))]
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "emulator-driver"))]
 pub(crate) const MAGIC: &[u8; 10] = b"VBOOSTLOG1";
 pub(crate) const MAX_EXPORT_BYTES: usize = 400 * 1024 * 1024;
-#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+#[cfg(any(test, feature = "emulator-driver", all(target_os = "macos", voboost_native_adb)))]
 const MAX_HEADER_BYTES: usize = 64 * 1024;
-#[cfg(any(test, all(target_os = "macos", voboost_native_adb)))]
+#[cfg(any(test, feature = "emulator-driver", all(target_os = "macos", voboost_native_adb)))]
 pub const MAX_STREAM_BYTES: usize = MAX_EXPORT_BYTES + MAX_HEADER_BYTES + 55;
 
 pub struct ParsedExport {
@@ -39,7 +39,7 @@ pub struct HostEnvelope {
     pub completeness: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "emulator-driver"))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExportHeader {
@@ -48,7 +48,7 @@ struct ExportHeader {
     context_length: usize,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "emulator-driver"))]
 pub fn parse_export(mut bytes: Vec<u8>) -> Result<ParsedExport, String> {
     if bytes.len() > MAX_STREAM_BYTES {
         return Err("log export exceeds 400 MiB".into());

@@ -27,7 +27,7 @@ import { useAppStore } from '../../store';
 import { LogControls } from '../../components/LogControls';
 import { Logo } from '../../components/Logo';
 import { WizardLayout } from '../../components/WizardLayout';
-import { runRestore, runUninstall } from '../../services/adb';
+import { runDeviceUpdate, runRestore, runUninstall } from '../../services/adb';
 import { downloadLogs, type DiagnosticResult } from '../../services/logs';
 import { setStartupMode } from '../../services/management';
 import { requestAppExit } from '../../services/platform';
@@ -39,7 +39,7 @@ interface ManagementScreenProps {
     onRefresh: () => Promise<void>;
 }
 
-type Action = 'mode' | 'restore' | 'logs' | 'uninstall' | null;
+type Action = 'mode' | 'update' | 'restore' | 'logs' | 'uninstall' | null;
 
 export function ManagementScreen(props: ManagementScreenProps) {
     return <ManagementSession key={props.inspection.deviceSerial} {...props} />;
@@ -225,7 +225,10 @@ function ManagementSession({ inspection, onRefresh }: ManagementScreenProps) {
                     {active !== null && active !== 'logs' && (
                         <Spinner
                             label={
-                                (active === 'restore' || active === 'uninstall') && milestone
+                                (active === 'update' ||
+                                    active === 'restore' ||
+                                    active === 'uninstall') &&
+                                milestone
                                     ? t(`milestones.${milestone}`)
                                     : t('operation.outcomes.running')
                             }
@@ -298,7 +301,28 @@ function ManagementSession({ inspection, onRefresh }: ManagementScreenProps) {
                         className="management-screen__actions"
                         aria-label={t('management.actions')}
                     >
-                        {(inspection.health === 'healthy' || inspection.health === 'degraded') &&
+                        {inspection.actions.upgrade && (
+                            <div className="management-screen__action-card">
+                                <div>
+                                    <Text block weight="semibold">
+                                        {t('management.updateTitle')}
+                                    </Text>
+                                    <Text block>{t('management.updateDescription')}</Text>
+                                </div>
+                                <ActionButton
+                                    disabled={active !== null}
+                                    onClick={() =>
+                                        void run('update', () =>
+                                            runDeviceUpdate(inspection.deviceSerial)
+                                        )
+                                    }
+                                >
+                                    {t('management.updateTitle')}
+                                </ActionButton>
+                            </div>
+                        )}
+                        {!inspection.actions.upgrade &&
+                            (inspection.health === 'healthy' || inspection.health === 'degraded') &&
                             inspection.actions.uninstall &&
                             inspection.contentRelation !== 'unknown' &&
                             inspection.versionRelation !== 'older' &&

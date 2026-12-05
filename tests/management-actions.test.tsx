@@ -11,12 +11,14 @@ import type { StartupInspection } from '../src/types/management';
 const services = vi.hoisted(() => ({
     downloadLogs: vi.fn(),
     requestAppExit: vi.fn(),
+    runDeviceUpdate: vi.fn(),
     runRestore: vi.fn(),
     runUninstall: vi.fn(),
     setStartupMode: vi.fn(),
 }));
 
 vi.mock('../src/services/adb', () => ({
+    runDeviceUpdate: services.runDeviceUpdate,
     runRestore: services.runRestore,
     runUninstall: services.runUninstall,
 }));
@@ -40,7 +42,7 @@ const inspection: Extract<StartupInspection, { route: 'management' }> = {
         restore: true,
         logs: true,
         uninstall: true,
-        upgrade: true,
+        upgrade: false,
     },
     diagnostic: 'stock firmware identity changed',
 };
@@ -65,6 +67,7 @@ describe('ManagementScreen operations', () => {
             installerLogPath: null,
         });
         services.requestAppExit.mockResolvedValue(undefined);
+        services.runDeviceUpdate.mockResolvedValue(undefined);
         services.runRestore.mockResolvedValue(undefined);
         services.runUninstall.mockResolvedValue(undefined);
         services.setStartupMode.mockResolvedValue(undefined);
@@ -73,7 +76,7 @@ describe('ManagementScreen operations', () => {
 
     afterEach(cleanup);
 
-    it('opens the installation wizard with fresh license acceptance for different content at the same version', () => {
+    it('opens the reinstall wizard when an update is unavailable for different content at the same version', () => {
         render(
             <FluentProvider theme={webLightTheme}>
                 <ManagementScreen
@@ -97,6 +100,34 @@ describe('ManagementScreen operations', () => {
         });
         expect(services.runUninstall).not.toHaveBeenCalled();
         expect(services.runRestore).not.toHaveBeenCalled();
+    });
+
+    it('updates the selected device in place without starting reinstall', async () => {
+        const onRefresh = vi.fn().mockResolvedValue(undefined);
+        render(
+            <FluentProvider theme={webLightTheme}>
+                <ManagementScreen
+                    inspection={{
+                        ...inspection,
+                        health: 'healthy',
+                        installedVersion: inspection.installerVersion,
+                        versionRelation: 'equal',
+                        contentRelation: 'different',
+                        actions: { ...inspection.actions, upgrade: true },
+                    }}
+                    onRefresh={onRefresh}
+                />
+            </FluentProvider>
+        );
+
+        expect(screen.queryByRole('button', { name: 'Reinstall' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+        await waitFor(() =>
+            expect(services.runDeviceUpdate).toHaveBeenCalledExactlyOnceWith('vehicle-1')
+        );
+        await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+        expect(useAppStore.getState().reinstallSerial).toBeNull();
+        expect(services.runUninstall).not.toHaveBeenCalled();
     });
 
     it.each(['same', 'unknown'] as const)(
@@ -266,21 +297,41 @@ describe('ManagementScreen operations', () => {
         'closes %s confirmation with a native DOM click and permits reopening',
         async (key) => {
             const name = i18n.t(key);
-            renderManagement();
-            for (let attempt = 0; attempt < 2; attempt += 1) {
-                act(() => screen.getByRole('button', { name }).click());
-                const dialog = await screen.findByRole('dialog');
-                const cancel = await waitFor(() =>
-                    within(dialog).getByRole('button', { name: 'Cancel' })
-                );
-                expect(cancel).not.toBeDisabled();
-                act(() => cancel.click());
-                await waitFor(() =>
-                    expect(screen.queryByRole('dialog', { hidden: true })).not.toBeInTheDocument()
-                );
+            // jsdom has no layout. Tabster requires a visible document and laid-out buttons.
+            const bodyLayout = vi
+                .spyOn(document.body, 'getBoundingClientRect')
+                .mockReturnValue(new DOMRect(0, 0, window.innerWidth, window.innerHeight));
+            const buttonLayout = vi
+                .spyOn(HTMLButtonElement.prototype, 'offsetParent', 'get')
+                .mockImplementation(function (this: HTMLButtonElement) {
+                    return this.closest('[role="dialog"]');
+                });
+
+            try {
+                renderManagement();
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                    const trigger = await screen.findByRole('button', { name });
+                    act(() => trigger.click());
+                    const cancel = await waitFor(() => {
+                        const dialog = screen.getByRole('dialog');
+                        const button = within(dialog).getByRole('button', { name: 'Cancel' });
+                        expect(button).toHaveFocus();
+                        return button;
+                    });
+                    expect(cancel).not.toBeDisabled();
+                    act(() => cancel.click());
+                    await waitFor(() =>
+                        expect(
+                            screen.queryByRole('dialog', { hidden: true })
+                        ).not.toBeInTheDocument()
+                    );
+                }
+                expect(services.runRestore).not.toHaveBeenCalled();
+                expect(services.runUninstall).not.toHaveBeenCalled();
+            } finally {
+                buttonLayout.mockRestore();
+                bodyLayout.mockRestore();
             }
-            expect(services.runRestore).not.toHaveBeenCalled();
-            expect(services.runUninstall).not.toHaveBeenCalled();
         }
     );
 

@@ -15,11 +15,15 @@ sync "$temporary" || exit 79
 if test -e "$destination" || test -L "$destination"; then
   safe_file "$destination" 65536 && cmp -s "$temporary" "$destination" || exit 80
 else
-  if ! ln "$temporary" "$destination"; then
-    safe_file "$destination" 65536 && cmp -s "$temporary" "$destination" || exit 80
+  # The device operation holds the serial transaction lock. Publish in
+  # place under stock SELinux, which can deny creation of a hard link.
+  mv -n "$temporary" "$destination" || exit 79
+  safe_file "$destination" 65536 || exit 80
+  if test -e "$temporary"; then
+    cmp -s "$temporary" "$destination" || exit 80
   fi
 fi
-rm "$temporary" || exit 79
+rm -f "$temporary" || exit 79
 sync "$destination" && sync "$selected" || exit 79
 trap - EXIT
 trap - HUP INT TERM
