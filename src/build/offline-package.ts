@@ -453,8 +453,8 @@ function setMacSignatureModes(application: string): void {
 /// defect. The flag is set inside the read/write HFS volume before conversion
 /// because the UDZO `-srcfolder` copy engine drops chflags from the source tree.
 function verifyCliHiddenFromFinder(cli: string, run: ProcessRunner): void {
-    const listing = run('ls', ['-lO', cli]);
-    if (!listing || listing.status !== 0 || !/\bhidden\b/u.test(listing.stdout)) {
+    const flags = run('stat', ['-f', '%Sf', cli]);
+    if (!flags || flags.status !== 0 || !flags.stdout.trim().split(',').includes('hidden')) {
         throw new Error('macOS CLI symlink is not hidden from Finder');
     }
 }
@@ -580,6 +580,68 @@ export function verifyMacPackageRoot(options: {
     if (fs.existsSync(logOutput)) {
         throw new Error('macOS logs dry-run wrote host output');
     }
+}
+
+function macResourceGroup(name: string, key: string): number {
+    if (MAC_LICENSE_NAMES.includes(name)) return 0;
+    if (/\.(?:json|sig|rc|txt|md)$/u.test(key)) return 1;
+    if (key.endsWith('.kzb')) return 2;
+    if (key.endsWith('.dex')) return 3;
+    if (key.endsWith('.apk')) return 4;
+    if (key.includes('cluster')) return 5;
+    if (key.startsWith('libimplant-')) return 6;
+    if (key.startsWith('voboost-')) return 7;
+    return 8;
+}
+
+function copyMacPackageVolume(source: string, mount: string, run: ProcessRunner): void {
+    const application = 'Voboost Installer.app';
+    const contents = path.join(application, 'Contents');
+    const signature = path.join(contents, '_CodeSignature');
+    const macos = path.join(contents, 'MacOS');
+    const resources = path.join(contents, 'Resources');
+    const directoryList = path.join(path.dirname(source), 'directories.txt');
+    const bom = path.join(path.dirname(source), 'directories.bom');
+    const metadataFlags = ['--rsrc', '--extattr', '--acl', '--qtn'];
+    fs.writeFileSync(
+        directoryList,
+        [
+            '.',
+            ...[application, contents, signature, macos, resources].map(
+                (directory) => `./${directory}`
+            ),
+        ].join('\n') + '\n',
+        { flag: 'wx' }
+    );
+    // Populate only the bundle directories, including their metadata. Writing
+    // neighboring resources together then improves compression in the ULMO blocks.
+    run('mkbom', ['-s', '-i', directoryList, bom]);
+    run('ditto', [...metadataFlags, '--bom', bom, source, mount]);
+    const resourceFiles = fs
+        .readdirSync(path.join(source, resources))
+        .map((name) => {
+            const key = name.toLowerCase();
+            return { name, order: `${macResourceGroup(name, key)}:${key}` };
+        })
+        .sort((left, right) => {
+            if (left.order < right.order) return -1;
+            if (left.order > right.order) return 1;
+            return 0;
+        });
+    for (const file of [
+        path.join(signature, 'CodeResources'),
+        path.join(macos, 'voboost-installer'),
+        ...resourceFiles.map(({ name }) => path.join(resources, name)),
+        path.join(contents, 'Info.plist'),
+    ]) {
+        run('ditto', [...metadataFlags, path.join(source, file), path.join(mount, file)]);
+    }
+    // ditto follows a symlink passed directly as an argument.
+    run('cp', [
+        '-RPp',
+        path.join(source, 'voboost-installer'),
+        path.join(mount, 'voboost-installer'),
+    ]);
 }
 
 export function buildMacDmg(options: {
@@ -725,9 +787,21 @@ export function buildMacDmg(options: {
             ],
             { inherit: true }
         );
-        run('hdiutil', ['attach', image, '-mountpoint', mount], { inherit: true });
-        attachedMount = mount;
-        run('ditto', [source, mount], { inherit: true });
+        const attachWritableMount = (): void => {
+            run('hdiutil', ['attach', '-nobrowse', image, '-mountpoint', mount], {
+                inherit: true,
+            });
+            attachedMount = mount;
+        };
+        attachWritableMount();
+        // fseventsd reads no_log when the volume mounts. Install the marker
+        // on this temporary volume before the attach used for packaging.
+        const eventDirectory = path.join(mount, '.fseventsd');
+        fs.mkdirSync(eventDirectory, { recursive: true });
+        fs.closeSync(fs.openSync(path.join(eventDirectory, 'no_log'), 'a'));
+        detachOwnedMount();
+        attachWritableMount();
+        copyMacPackageVolume(source, mount, run);
         // The freshly formatted HFS+ volume carries the kernel's .fseventsd
         // bookkeeping directory; remove it so the shipped image root holds
         // exactly the staged inventory and nothing else. macOS can also drop
@@ -761,9 +835,7 @@ export function buildMacDmg(options: {
         if (!hidden || hidden.status !== 0) {
             throw new Error('macOS CLI symlink could not be hidden from Finder');
         }
-        // fseventsd recreates its directory on the writable volume while it
-        // stays mounted, so the bookkeeping removal must run as the final
-        // operation before the volume is detached and converted.
+        // Remove any remaining host bookkeeping before detaching the image.
         removeVolumeBookkeeping();
         detachOwnedMount();
         const compressed = path.join(temporary, 'compressed.dmg');

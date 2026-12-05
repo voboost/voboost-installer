@@ -97,7 +97,7 @@ fi
 
 node "$repository/src/build/source-inputs.ts" snapshot-installer "$repository" "$build_root/source-inputs.json"
 
-"$repository/node_modules/.bin/vite" build --config "$repository/config/vite.config.ts"
+(cd "$repository" && "$repository/node_modules/.bin/vite" build --config "$repository/config/vite.config.ts")
 for pair in $targets; do
     target=${pair%%:*}
     build_architecture=${pair#*:}

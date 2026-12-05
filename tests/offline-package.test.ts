@@ -508,40 +508,58 @@ describe('offline executable and macOS package layout', () => {
         'busy-once',
         'busy-exhausted',
         'nonbusy',
+        'working-attach-failure',
+        'primary-copy-failure',
+        'visible-cli-in-hidden-directory',
         'primary-cleanup-busy',
         'readonly-busy',
         'foreign-signed-closure',
         'input-switch-before-verification',
     ] as const)('builds the canonical DMG and safely handles detach: %s', (scenario) => {
-        const value = fixture();
+        const value = fixture('translation.kzb');
         const application = path.join(value.root, 'input.app');
         const executable = path.join(application, 'Contents/MacOS/voboost-installer');
         fs.mkdirSync(path.dirname(executable), { recursive: true });
         fs.writeFileSync(executable, 'Mach-O-universal', { mode: 0o755 });
         fs.writeFileSync(path.join(application, 'Contents/Info.plist'), '<plist/>');
-        const output = path.join(value.root, 'voboost-installer-1.0.0-beta1.dmg');
+        const output = path.join(
+            value.root,
+            scenario === 'visible-cli-in-hidden-directory' ? 'hidden' : '',
+            'voboost-installer-1.0.0-beta1.dmg'
+        );
         let source = '';
         let image = '';
+        let writableMount = '';
+        let writableAttaches = 0;
         const detaches: string[] = [];
-        const primary = new Error('original ditto failure');
+        const copied: string[] = [];
+        const primary = new Error('original resource copy failure');
         const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
         const run = vi.fn((command: string, args: readonly string[]) => {
             if (command === 'hdiutil' && args[0] === 'detach') {
                 detaches.push(args[1]);
                 if (
-                    scenario === 'busy-exhausted' ||
-                    scenario === 'primary-cleanup-busy' ||
-                    (scenario === 'readonly-busy' && args[1].endsWith('/verify-mount')) ||
-                    (scenario === 'busy-once' && detaches.length === 1)
+                    writableAttaches === 2 &&
+                    (scenario === 'busy-exhausted' ||
+                        scenario === 'primary-cleanup-busy' ||
+                        (scenario === 'readonly-busy' && args[1].endsWith('/verify-mount')) ||
+                        (scenario === 'busy-once' && detaches.length === 2))
                 ) {
                     throw new ProcessExitError('Resource busy', 16);
                 }
-                if (scenario === 'nonbusy') throw new ProcessExitError('permission denied', 1);
+                if (writableAttaches === 2 && scenario === 'nonbusy') {
+                    throw new ProcessExitError('permission denied', 1);
+                }
             }
             if (args.includes('--adb-backend'))
                 return { status: 0, stdout: 'direct\n', stderr: '' };
             if (command === 'lipo') return { status: 0, stdout: 'x86_64 arm64\n', stderr: '' };
-            if (command === 'ls') return { status: 0, stdout: 'hidden\n', stderr: '' };
+            const cliFlags = scenario === 'visible-cli-in-hidden-directory' ? '-' : 'hidden';
+            if (command === 'stat') {
+                expect(args.slice(0, -1)).toEqual(['-f', '%Sf']);
+                expect(fs.lstatSync(args.at(-1)!).isSymbolicLink()).toBe(true);
+                return { status: 0, stdout: cliFlags + '\n', stderr: '' };
+            }
             if (args.includes('--verify-package')) {
                 return {
                     status: 0,
@@ -578,6 +596,7 @@ describe('offline executable and macOS package layout', () => {
                 };
             }
             if (command === 'codesign' && args[0] === '--force') {
+                source = path.dirname(args.at(-1)!);
                 const signature = path.join(args.at(-1)!, 'Contents/_CodeSignature');
                 fs.mkdirSync(signature);
                 fs.writeFileSync(path.join(signature, 'CodeResources'), 'code-signature');
@@ -587,26 +606,49 @@ describe('offline executable and macOS package layout', () => {
                 fs.writeFileSync(image, 'image-fixture');
             }
             if (command === 'hdiutil' && args[0] === 'attach' && !args.includes('-readonly')) {
-                const mount = args[args.indexOf('-mountpoint') + 1];
-                fs.mkdirSync(mount, { recursive: true });
-                fs.chmodSync(mount, 0o755);
+                writableMount = args[args.indexOf('-mountpoint') + 1];
+                const noLog = path.join(writableMount, '.fseventsd/no_log');
+                expect(fs.existsSync(noLog)).toBe(writableAttaches === 1);
+                if (writableAttaches === 1 && scenario === 'working-attach-failure') {
+                    throw primary;
+                }
+                writableAttaches += 1;
+                fs.mkdirSync(writableMount, { recursive: true });
+                fs.chmodSync(writableMount, 0o755);
+            }
+            if (command === 'mkbom') {
+                fs.copyFileSync(args.at(-2)!, args.at(-1)!);
             }
             if (command === 'ditto') {
-                if (scenario === 'primary-cleanup-busy') throw primary;
-                source = args[0];
-                expect(fs.readdirSync(source).sort()).toEqual([
-                    'Voboost Installer.app',
-                    'voboost-installer',
-                ]);
-                const mount = args[1] as string;
-                for (const name of fs.readdirSync(source)) {
-                    fs.cpSync(path.join(source, name), path.join(mount, name), {
-                        recursive: true,
-                        dereference: false,
-                        verbatimSymlinks: true,
-                    });
-                    preserveTreeModes(path.join(source, name), path.join(mount, name));
+                const [input, destination] = args.slice(-2);
+                if (args.includes('--bom')) {
+                    expect(fs.readdirSync(input).sort()).toEqual([
+                        'Voboost Installer.app',
+                        'voboost-installer',
+                    ]);
+                    const bom = args[args.indexOf('--bom') + 1];
+                    for (const directory of fs.readFileSync(bom, 'utf8').trimEnd().split('\n')) {
+                        const from = path.join(input, directory);
+                        const to = path.join(destination, directory);
+                        fs.mkdirSync(to, { recursive: true });
+                        fs.chmodSync(to, mode(from));
+                    }
+                } else {
+                    const name = path.basename(input);
+                    if (
+                        name === 'translation.kzb' &&
+                        (scenario === 'primary-cleanup-busy' || scenario === 'primary-copy-failure')
+                    ) {
+                        throw primary;
+                    }
+                    copied.push(name);
+                    fs.copyFileSync(input, destination);
+                    fs.chmodSync(destination, mode(input));
                 }
+            }
+            if (command === 'cp') {
+                const [input, destination] = args.slice(-2);
+                fs.symlinkSync(fs.readlinkSync(input), destination);
             }
             if (command === 'hdiutil' && args[0] === 'convert') {
                 fs.copyFileSync(image, args.at(-1)!);
@@ -619,13 +661,17 @@ describe('offline executable and macOS package layout', () => {
                 const mount = args[args.indexOf('-mountpoint') + 1];
                 fs.mkdirSync(mount, { recursive: true });
                 fs.chmodSync(mount, 0o755);
-                for (const name of fs.readdirSync(source)) {
-                    fs.cpSync(path.join(source, name), path.join(mount, name), {
+                expect(fs.readdirSync(writableMount).sort()).toEqual([
+                    'Voboost Installer.app',
+                    'voboost-installer',
+                ]);
+                for (const name of fs.readdirSync(writableMount)) {
+                    fs.cpSync(path.join(writableMount, name), path.join(mount, name), {
                         recursive: true,
                         dereference: false,
                         verbatimSymlinks: true,
                     });
-                    preserveTreeModes(path.join(source, name), path.join(mount, name));
+                    preserveTreeModes(path.join(writableMount, name), path.join(mount, name));
                 }
                 if (scenario === 'foreign-signed-closure') {
                     const resources = path.join(mount, 'Voboost Installer.app/Contents/Resources');
@@ -699,7 +745,25 @@ describe('offline executable and macOS package layout', () => {
                 return;
             } else if (scenario === 'foreign-signed-closure') {
                 expect(build).toThrow(/selected closure bytes differ/u);
-                expect(detaches).toHaveLength(2);
+                expect(detaches).toHaveLength(3);
+                expect(fs.existsSync(output)).toBe(false);
+                return;
+            } else if (scenario === 'visible-cli-in-hidden-directory') {
+                expect(build).toThrow(/CLI symlink is not hidden/u);
+                expect(detaches).toHaveLength(3);
+                expect(fs.existsSync(output)).toBe(false);
+                return;
+            } else if (
+                scenario === 'working-attach-failure' ||
+                scenario === 'primary-copy-failure'
+            ) {
+                expect(build).toThrow(primary);
+                expect(detaches).toEqual(
+                    scenario === 'working-attach-failure'
+                        ? [writableMount]
+                        : [writableMount, writableMount]
+                );
+                expect(fs.existsSync(image)).toBe(false);
                 expect(fs.existsSync(output)).toBe(false);
                 return;
             } else {
@@ -711,7 +775,7 @@ describe('offline executable and macOS package layout', () => {
                           : 'Resource busy'
                 );
                 expect(detaches).toHaveLength(
-                    scenario === 'nonbusy' ? 1 : scenario === 'readonly-busy' ? 5 : 4
+                    scenario === 'nonbusy' ? 2 : scenario === 'readonly-busy' ? 6 : 5
                 );
                 expect(new Set(detaches)).toEqual(
                     new Set([
@@ -735,7 +799,7 @@ describe('offline executable and macOS package layout', () => {
             // This injected runner never mounted a real image.
             if (image && fs.existsSync(path.dirname(image))) temporary.push(path.dirname(image));
         }
-        expect(detaches).toHaveLength(scenario === 'busy-once' ? 3 : 2);
+        expect(detaches).toHaveLength(scenario === 'busy-once' ? 4 : 3);
         expect(
             detaches.every(
                 (mount) =>
@@ -745,6 +809,26 @@ describe('offline executable and macOS package layout', () => {
         ).toBe(true);
         expect(fs.existsSync(path.dirname(image))).toBe(false);
         expect(fs.readFileSync(output, 'utf8')).toBe('image-fixture');
+        const layout = [
+            'CodeResources',
+            'voboost-installer',
+            'dobby-LICENSE.txt',
+            'LICENSE',
+            'agents.json',
+            'voboost.json',
+            'translation.kzb',
+            'agent-common.dex',
+            'voboost-app.apk',
+            'libvoboost-runtime-cluster.so',
+            'voboost-cluster-daemon',
+            'libimplant-arm64-v8a.so',
+            'libimplant-armeabi-v7a.so',
+            'voboost-daemon',
+            'icon.icns',
+            'Info.plist',
+        ];
+        expect(copied.filter((name) => layout.includes(name))).toEqual(layout);
+        expect(copied).toHaveLength(MAC_LICENSE_NAMES.length + value.manifest.artifacts.length + 6);
         expect(run.mock.calls.filter(([, args]) => args[0] === 'convert')).toHaveLength(1);
         expect(run).toHaveBeenCalledWith(
             'hdiutil',
