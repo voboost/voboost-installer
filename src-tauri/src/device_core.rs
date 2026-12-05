@@ -402,6 +402,8 @@ impl StartupMode {
 #[serde(rename_all = "lowercase")]
 pub enum Health {
     Healthy,
+    /// The product is sound; an operator hold closes new injection admissions.
+    Paused,
     Degraded,
     Unknown,
     Unrecoverable,
@@ -481,6 +483,8 @@ pub struct ManagementActions {
     pub logs: bool,
     pub uninstall: bool,
     pub upgrade: bool,
+    /// A healthy product may be paused and a paused product may be resumed.
+    pub injection_admission: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -535,6 +539,8 @@ pub fn content_relation(
     }
 }
 
+/// A held product is installed and running: the operator ended new injection
+/// work on purpose, so a completed operation still reaches a ready state.
 pub(crate) fn installed_ready(
     installed_version: &str,
     health: Health,
@@ -542,7 +548,7 @@ pub(crate) fn installed_ready(
     diagnostic: Option<&str>,
     expected_version: Option<&str>,
 ) -> bool {
-    health == Health::Healthy
+    matches!(health, Health::Healthy | Health::Paused)
         && daemon_status == DaemonStatus::Running
         && diagnostic.is_none()
         && expected_version.is_none_or(|expected| installed_version == expected)
@@ -565,7 +571,7 @@ pub(crate) fn readiness_reason(
             );
         }
     }
-    if health != Health::Healthy {
+    if !matches!(health, Health::Healthy | Health::Paused) {
         return format!("installed health is {health:?}").to_lowercase();
     }
     if daemon_status != DaemonStatus::Running {
@@ -832,6 +838,43 @@ struct StartupModeReceipt {
     installed_version: String,
 }
 
+/// Names the resulting admission of new injection workers, not the request verb.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InjectionAdmission {
+    Open,
+    Paused,
+}
+
+impl InjectionAdmission {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+impl From<bool> for InjectionAdmission {
+    fn from(paused: bool) -> Self {
+        if paused {
+            Self::Paused
+        } else {
+            Self::Open
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InjectionAdmissionReceipt {
+    schema_version: u8,
+    operation: String,
+    requested: InjectionAdmission,
+    confirmed: InjectionAdmission,
+    installed_version: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TransportOperation {
     Observe,
@@ -861,6 +904,8 @@ pub enum TransportOperation {
     EmergencyPolicyUninstall(crate::policy_recovery::Plan),
     ReadInstallProgress,
     RequestStartupMode(StartupMode),
+    /// `true` holds new injection and rebind admissions, `false` releases them.
+    RequestInjectionAdmission(bool),
     ApplyOfflineUpdate {
         expected_active_manifest_sha256: String,
         staged_transaction_id: String,
@@ -1363,17 +1408,29 @@ pub fn installed_state(
         recovery,
         RecoveryStatus::Managed | RecoveryStatus::Recoverable
     );
+    // A hold is not a fault: startup control, Restore, Uninstall and the
+    // in-place update of the same product stay available as they are for a
+    // healthy installation. Only the update to other content waits for a resume.
     let actions = ManagementActions {
         startup_mode: probe.startup_control_available.unwrap_or(false)
-            && matches!(health, Health::Healthy | Health::Degraded),
-        restore: recoverable && matches!(health, Health::Healthy | Health::Degraded),
+            && matches!(health, Health::Healthy | Health::Degraded | Health::Paused),
+        restore: recoverable
+            && matches!(health, Health::Healthy | Health::Degraded | Health::Paused),
         logs: health != Health::Unrecoverable && probe.logs_available.unwrap_or(false),
-        uninstall: recoverable && matches!(health, Health::Healthy | Health::Degraded),
+        uninstall: recoverable
+            && matches!(health, Health::Healthy | Health::Degraded | Health::Paused),
         upgrade: health == Health::Healthy
             && recoverable
-            && matches!(version_relation, VersionRelation::Equal | VersionRelation::Newer)
+            && matches!(
+                version_relation,
+                VersionRelation::Equal | VersionRelation::Newer
+            )
             && content_relation == ContentRelation::Different
             && probe.upgrade_compatible.unwrap_or(false),
+        injection_admission: probe.startup_control_available.unwrap_or(false)
+            && recoverable
+            && probe.daemon_status == Some(DaemonStatus::Running)
+            && matches!(health, Health::Healthy | Health::Paused),
     };
     Ok(InstalledState::Management {
         installer_version: installer_version.to_string(),
@@ -1395,13 +1452,25 @@ pub fn validate_update_admission(bytes: &[u8], installer_version: &str) -> Resul
     match installed_state(bytes, installer_version, None)? {
         InstalledState::Absent { .. } => return Err("Voboost is absent. Use Install.".into()),
         InstalledState::Unknown { .. } => {
-            return Err("The installed Voboost could not be verified. Check device status before updating.".into());
+            return Err(
+                "The installed Voboost could not be verified. Check device status before updating."
+                    .into(),
+            );
         }
         InstalledState::Management {
             version_relation: VersionRelation::Older,
             ..
-        } => return Err("This package is older than the installed Voboost. Use a current installer.".into()),
-        InstalledState::Management { health: Health::Healthy | Health::Degraded, .. } => (),
+        } => {
+            return Err(
+                "This package is older than the installed Voboost. Use a current installer.".into(),
+            )
+        }
+        // A held product stays sound: a forced reinstall or an update of it is
+        // admitted, and the hold then survives until an explicit resume.
+        InstalledState::Management {
+            health: Health::Healthy | Health::Degraded | Health::Paused,
+            ..
+        } => (),
         InstalledState::Management { .. } => {
             return Err("The installed Voboost cannot be updated in place. Restore or remove it before installing.".into());
         }
@@ -1409,7 +1478,10 @@ pub fn validate_update_admission(bytes: &[u8], installer_version: &str) -> Resul
     let probe: InstalledProbe =
         serde_json::from_slice(bytes).map_err(|_| "invalid installed inspection")?;
     if probe.upgrade_compatible != Some(true)
-        || !matches!(probe.recovery_status, Some(RecoveryStatus::Managed | RecoveryStatus::Recoverable))
+        || !matches!(
+            probe.recovery_status,
+            Some(RecoveryStatus::Managed | RecoveryStatus::Recoverable)
+        )
     {
         return Err("The installed Voboost does not support this update workflow. Use a clean installation.".into());
     }
@@ -1460,16 +1532,23 @@ pub(crate) fn verify_offline_update_plan(
         .ok_or("installed update manifest is truncated")?;
     let active = release::verify_manifest_signature(manifest, signature, key)?;
     if active.digest()? != expected_active {
-        return Err("The installed product changed during inspection. Run the update again.".into());
+        return Err(
+            "The installed product changed during inspection. Run the update again.".into(),
+        );
     }
     // The candidate is the exact manifest already authenticated by VerifiedProduct.
     let candidate = release::Manifest::parse(candidate)?;
     product_update::verify_transition(&active.release_identity, &candidate.release_identity, true)?;
-    let changes =
-        product_update::offline_changes(&active.artifacts, &candidate.artifacts, reapply, |artifact| {
-            (&artifact.file, artifact.size, &artifact.sha256)
-        })?;
-    let files: Vec<_> = changes.iter().map(|artifact| artifact.file.as_str()).collect();
+    let changes = product_update::offline_changes(
+        &active.artifacts,
+        &candidate.artifacts,
+        reapply,
+        |artifact| (&artifact.file, artifact.size, &artifact.sha256),
+    )?;
+    let files: Vec<_> = changes
+        .iter()
+        .map(|artifact| artifact.file.as_str())
+        .collect();
     product_update::verify_offline_plan(&files)
 }
 
@@ -1894,6 +1973,18 @@ impl<T: DeviceTransport> DeviceCore<T> {
             .execute(serial, TransportOperation::RequestStartupMode(mode), None)
     }
 
+    pub fn request_injection_admission(
+        &mut self,
+        serial: &DeviceSerial,
+        paused: bool,
+    ) -> Result<Vec<u8>, String> {
+        self.transport.execute(
+            serial,
+            TransportOperation::RequestInjectionAdmission(paused),
+            None,
+        )
+    }
+
     pub fn request_restore(&mut self, serial: &DeviceSerial) -> Result<Vec<u8>, String> {
         self.transport
             .execute(serial, TransportOperation::StartRestore, None)
@@ -2192,6 +2283,51 @@ impl<T: DeviceTransport> DeviceCore<T> {
                 .is_none_or(|version| version.to_string() != receipt.installed_version)
         {
             return Err("startup-mode receipt fields are invalid".to_string());
+        }
+        Ok(receipt.installed_version)
+    }
+
+    /// Pause or resume the admission of new injection workers. The device
+    /// confirms the resulting admission and the installed release.
+    pub fn set_injection_admission(
+        &mut self,
+        serial: &DeviceSerial,
+        paused: bool,
+        installer_version: &str,
+    ) -> Result<String, String> {
+        let DeviceStatus::Installed {
+            inspection: InstalledState::Management { actions, .. },
+        } = self.status(serial, installer_version, None)?
+        else {
+            return Err(
+                "injection admission is unavailable outside installed management".to_string(),
+            );
+        };
+        if !actions.injection_admission {
+            return Err(
+                "installed health does not authorize injection-admission changes".to_string(),
+            );
+        }
+        let bytes = self.transport.execute(
+            serial,
+            TransportOperation::RequestInjectionAdmission(paused),
+            None,
+        )?;
+        let receipt: InjectionAdmissionReceipt = serde_json::from_slice(&bytes)
+            .map_err(|_| "injection-admission receipt is not strict schema-1 JSON".to_string())?;
+        let mut canonical = serde_json::to_vec(&receipt)
+            .map_err(|_| "injection-admission receipt cannot be canonicalized".to_string())?;
+        canonical.push(b'\n');
+        if canonical != bytes
+            || receipt.schema_version != 1
+            || receipt.operation != "injection-admission"
+            || receipt.requested != InjectionAdmission::from(paused)
+            || receipt.confirmed != InjectionAdmission::from(paused)
+            || semver::Version::parse(&receipt.installed_version)
+                .ok()
+                .is_none_or(|version| version.to_string() != receipt.installed_version)
+        {
+            return Err("injection-admission receipt fields are invalid".to_string());
         }
         Ok(receipt.installed_version)
     }
@@ -4421,6 +4557,19 @@ impl DeviceTransport for LinuxAdbAuthority {
                     },
                 ])
             }
+            TransportOperation::RequestInjectionAdmission(paused) => {
+                let request = if paused {
+                    "--request-injection-pause"
+                } else {
+                    "--request-injection-resume"
+                };
+                strings(&[
+                    "shell",
+                    "sh",
+                    "-c",
+                    &format!("exec /data/voboost/voboost-daemon {request}"),
+                ])
+            }
             TransportOperation::StartInstalledInstall => root_script(START_INSTALLED_INSTALL.into()),
             TransportOperation::StartInstall => strings(&[
                 "shell",
@@ -4576,6 +4725,7 @@ fn transport_operation_id(operation: TransportOperation) -> &'static str {
         TransportOperation::InspectQnxApplicability => "inspect-qnx-applicability",
         TransportOperation::ReadBootId => "read-boot-id",
         TransportOperation::RequestStartupMode(_) => "request-startup-mode",
+        TransportOperation::RequestInjectionAdmission(_) => "request-injection-admission",
         TransportOperation::ApplyOfflineUpdate { .. } => "apply-offline-update",
         TransportOperation::ReapplyOfflineProduct { .. } => "reapply-offline-product",
         TransportOperation::StartInstall => "start-install",
@@ -5643,6 +5793,144 @@ mod tests {
                 env!("VOBOOST_PRODUCT_VERSION")
             )
         );
+    }
+
+    /// A held product is installed and running: a completed operation reaches
+    /// readiness at once, while a stopped or foreign product still does not.
+    #[test]
+    fn readiness_wait_accepts_a_paused_product_of_the_requested_release() {
+        let serial = DeviceSerial::parse("vehicle-1".to_string()).unwrap();
+        let paused = String::from_utf8(healthy_probe(env!("VOBOOST_PRODUCT_VERSION")))
+            .unwrap()
+            .replace("\"health\":\"healthy\"", "\"health\":\"paused\"")
+            .into_bytes();
+        let transport = ReadinessTransport {
+            inspections: VecDeque::from([Ok(paused)]),
+            pauses: 0,
+        };
+        let mut core = DeviceCore::new(transport);
+        assert_eq!(
+            core.wait_until_ready(
+                &serial,
+                Some(env!("VOBOOST_PRODUCT_VERSION")),
+                env!("VOBOOST_PRODUCT_VERSION")
+            )
+            .unwrap(),
+            env!("VOBOOST_PRODUCT_VERSION")
+        );
+        assert_eq!(core.transport.pauses, 0);
+        assert!(!installed_ready(
+            "0.9.0",
+            Health::Paused,
+            DaemonStatus::Running,
+            None,
+            Some(env!("VOBOOST_PRODUCT_VERSION"))
+        ));
+        assert!(!installed_ready(
+            env!("VOBOOST_PRODUCT_VERSION"),
+            Health::Paused,
+            DaemonStatus::Stopped,
+            None,
+            None
+        ));
+        assert_eq!(
+            readiness_reason(
+                env!("VOBOOST_PRODUCT_VERSION"),
+                Health::Paused,
+                DaemonStatus::Stopped,
+                None,
+                None
+            ),
+            "daemon status is stopped"
+        );
+    }
+
+    /// The Linux core path checks the installed state, sends one fixed owner
+    /// request and accepts only the matching canonical confirmation.
+    #[test]
+    fn set_injection_admission_sends_one_owner_request_and_confirms_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "voboost-injection-admission-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join("probe.json");
+        std::fs::write(&probe, installed_probe_bytes(Some(&"a".repeat(64)))).unwrap();
+        let script = dir.join("fake-adb.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+set -eu
+cd "${0%/*}"
+test "$1" = -s && test "$2" = vehicle-1
+case "$3" in
+  wait-for-device|root) exit 0;;
+  shell) ;;
+  *) exit 91;;
+esac
+case "$*" in
+  *--inspect-installed*) cat probe.json;;
+  *operation.json*) printf '%s\n' '{"schemaVersion":1,"state":"absent"}';;
+  *--request-injection-pause*|*--request-injection-resume*)
+    # The authority quotes the whole script for the device shell.
+    request=${6#\'}; printf '%s\n' "${request%\'}" >> requests
+    case "$request" in
+      *--request-injection-pause*) printf '%s\n' '{"schemaVersion":1,"operation":"injection-admission","requested":"paused","confirmed":"paused","installedVersion":"1.0.0-beta1"}';;
+      *) printf '%s\n' '{"schemaVersion":1,"operation":"injection-admission","requested":"open","confirmed":"open","installedVersion":"1.0.0-beta1"}';;
+    esac;;
+  *) printf '%s\n' "$*" >> unexpected; exit 92;;
+esac
+"#,
+        )
+        .unwrap();
+        let transport = LinuxAdbAuthority::test_shell(script).unwrap();
+        let serial = DeviceSerial::parse("vehicle-1".into()).unwrap();
+        let mut core = DeviceCore::new(transport);
+        assert_eq!(
+            core.set_injection_admission(&serial, true, "1.0.0-beta1")
+                .unwrap(),
+            "1.0.0-beta1"
+        );
+        let held = String::from_utf8(installed_probe_bytes(Some(&"a".repeat(64))))
+            .unwrap()
+            .replace("\"health\":\"healthy\"", "\"health\":\"paused\"")
+            .into_bytes();
+        std::fs::write(&probe, &held).unwrap();
+        assert_eq!(
+            core.set_injection_admission(&serial, false, "1.0.0-beta1")
+                .unwrap(),
+            "1.0.0-beta1"
+        );
+        let requests = std::fs::read_to_string(dir.join("requests")).unwrap();
+        assert_eq!(
+            requests,
+            "exec /data/voboost/voboost-daemon --request-injection-pause\n\
+             exec /data/voboost/voboost-daemon --request-injection-resume\n"
+        );
+        // A degraded product does not authorize the request: nothing is sent.
+        std::fs::write(
+            &probe,
+            String::from_utf8(installed_probe_bytes(Some(&"a".repeat(64))))
+                .unwrap()
+                .replace("\"health\":\"healthy\"", "\"health\":\"degraded\"")
+                .replace(
+                    "\"recoveryStatus\":\"managed\"",
+                    "\"recoveryStatus\":\"recoverable\"",
+                ),
+        )
+        .unwrap();
+        assert_eq!(
+            core.set_injection_admission(&serial, true, "1.0.0-beta1")
+                .unwrap_err(),
+            "installed health does not authorize injection-admission changes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("requests")).unwrap(),
+            requests
+        );
+        assert!(!requests.contains("voboost-inject"));
+        assert!(!dir.join("unexpected").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn operation_bytes(report: &OperationReport) -> Vec<u8> {
@@ -7150,13 +7438,14 @@ esac
         offline_update_transaction_id(manifest_sha256)
     }
 
-    fn signed_update_manifest(
-        candidate: &[u8],
-        different_file: Option<&str>,
-    ) -> (String, Vec<u8>) {
+    fn signed_update_manifest(candidate: &[u8], different_file: Option<&str>) -> (String, Vec<u8>) {
         let mut manifest = voboost_contract_core::release::Manifest::parse(candidate).unwrap();
         if let Some(file) = different_file {
-            let artifact = manifest.artifacts.iter_mut().find(|item| item.file == file).unwrap();
+            let artifact = manifest
+                .artifacts
+                .iter_mut()
+                .find(|item| item.file == file)
+                .unwrap();
             artifact.size += 1;
         }
         let bytes = manifest.canonical_bytes().unwrap();
@@ -7185,10 +7474,21 @@ esac
                 ..Default::default()
             };
             let mut core = DeviceCore::new(transport);
-            assert!(core.update(&DeviceSerial::parse("vehicle-1".into()).unwrap(), &product).is_err());
-            assert!(core.transport.operations.contains(&TransportOperation::ReadUpdateManifest));
-            assert!(!core.transport.operations.contains(&TransportOperation::Remount));
-            assert!(!core.transport.operations.contains(&TransportOperation::RelaxSelinux));
+            assert!(core
+                .update(&DeviceSerial::parse("vehicle-1".into()).unwrap(), &product)
+                .is_err());
+            assert!(core
+                .transport
+                .operations
+                .contains(&TransportOperation::ReadUpdateManifest));
+            assert!(!core
+                .transport
+                .operations
+                .contains(&TransportOperation::Remount));
+            assert!(!core
+                .transport
+                .operations
+                .contains(&TransportOperation::RelaxSelinux));
             assert!(core.transport.prepared.is_empty());
             assert!(core.transport.uploads.is_empty());
         }
@@ -7318,6 +7618,46 @@ esac
         match state {
             InstalledState::Management { actions, .. } => assert!(!actions.upgrade),
             other => panic!("expected recoverable management state: {other:?}"),
+        }
+    }
+
+    /// A hold is sound product state: a forced reinstall and an update of the
+    /// same product are admitted, only other content waits for a resume.
+    #[test]
+    fn reinstall_admission_accepts_a_paused_product_without_offering_update() {
+        let mut probe: InstalledProbe =
+            serde_json::from_slice(&installed_probe_bytes(Some(&"a".repeat(64)))).unwrap();
+        probe.health = Some(Health::Paused);
+        probe.recovery_status = Some(RecoveryStatus::Managed);
+        let mut bytes = serde_json::to_vec(&probe).unwrap();
+        bytes.push(b'\n');
+        validate_reinstall_admission(&bytes, "1.0.0-beta1").unwrap();
+        validate_update_admission(&bytes, "1.0.0-beta1").unwrap();
+        match installed_state(&bytes, "1.0.1", None).unwrap() {
+            InstalledState::Management {
+                health, actions, ..
+            } => {
+                assert_eq!(health, Health::Paused);
+                assert!(actions.injection_admission);
+                assert!(actions.startup_mode);
+                assert!(actions.restore);
+                assert!(actions.uninstall);
+                assert!(!actions.upgrade);
+            }
+            other => panic!("expected paused management state: {other:?}"),
+        }
+        // A stopped owner cannot take the request; a broken product needs recovery.
+        probe.daemon_status = Some(DaemonStatus::Stopped);
+        probe.recovery_status = Some(RecoveryStatus::Unrecoverable);
+        let mut bytes = serde_json::to_vec(&probe).unwrap();
+        bytes.push(b'\n');
+        assert!(validate_reinstall_admission(&bytes, "1.0.0-beta1").is_err());
+        match installed_state(&bytes, "1.0.1", None).unwrap() {
+            InstalledState::Management { actions, .. } => {
+                assert!(!actions.injection_admission);
+                assert!(!actions.restore);
+            }
+            other => panic!("expected unrecoverable management state: {other:?}"),
         }
     }
 

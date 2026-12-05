@@ -145,6 +145,8 @@ pub(crate) enum AdbOperation {
     ResumeResourceUninstall(Box<DeviceReport>),
     InspectUninstallAdmission,
     RequestStartupMode(StartupMode),
+    /// `true` holds new injection and rebind admissions, `false` releases them.
+    RequestInjectionAdmission(bool),
     ObserveUninstallAbsence,
     ObserveCleanInstallAbsence,
     ObserveBootPolicyUninstallAbsence(crate::policy_recovery::BootPolicy),
@@ -227,6 +229,7 @@ impl AdbOperation {
             Self::ResumeResourceUninstall(_) => "resume-resource-uninstall",
             Self::InspectUninstallAdmission => "inspect-uninstall-admission",
             Self::RequestStartupMode(_) => "request-startup-mode",
+            Self::RequestInjectionAdmission(_) => "request-injection-admission",
             Self::ObserveUninstallAbsence => "observe-uninstall-absence",
             Self::ObserveCleanInstallAbsence => "observe-clean-install-absence",
             Self::ObserveBootPolicyUninstallAbsence(_) => "observe-boot-policy-uninstall-absence",
@@ -323,7 +326,8 @@ impl AdbOperation {
             | Self::ObserveDeviceWorkflow
             | Self::RequestDesktopUninstall
             | Self::InspectUninstallAdmission
-            | Self::RequestStartupMode(_) => Duration::from_secs(60),
+            | Self::RequestStartupMode(_)
+            | Self::RequestInjectionAdmission(_) => Duration::from_secs(60),
             #[cfg(test)]
             Self::DownloadLogs => Duration::from_secs(60),
             Self::PrepareInstallFile { .. }
@@ -479,6 +483,14 @@ impl AdbOperation {
             Self::RequestStartupMode(mode) => root_script(&format!(
                 "exec /data/voboost/voboost-daemon --request-startup-mode {}",
                 mode.as_str()
+            )),
+            Self::RequestInjectionAdmission(paused) => root_script(&format!(
+                "exec /data/voboost/voboost-daemon {}",
+                if *paused {
+                    "--request-injection-pause"
+                } else {
+                    "--request-injection-resume"
+                }
             )),
             Self::ObserveUninstallAbsence => root_script(crate::device_core::UNINSTALL_ABSENCE_OBSERVER),
             Self::ObserveCleanInstallAbsence => root_script(&crate::device_core::clean_install_absence_script()),
@@ -1293,6 +1305,19 @@ setprop() {{ printf '%s %s\n' "$1" "$2"; }}
                     mode.as_str()
                 )
             );
+        }
+        // The hold goes through the owner daemon like the startup mode; the
+        // injection host management CLI is never addressed for it.
+        for (paused, option) in [(true, "pause"), (false, "resume")] {
+            let operation = AdbOperation::RequestInjectionAdmission(paused);
+            let args = operation.adb_args();
+            assert_eq!(
+                args.last().unwrap(),
+                &format!("exec /data/voboost/voboost-daemon --request-injection-{option}")
+            );
+            assert!(!args.iter().any(|arg| arg.contains("voboost-inject")));
+            assert_eq!(operation.id(), "request-injection-admission");
+            assert_eq!(operation.deadline(), Duration::from_secs(60));
         }
     }
 

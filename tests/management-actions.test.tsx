@@ -43,6 +43,7 @@ const inspection: Extract<StartupInspection, { route: 'management' }> = {
         logs: true,
         uninstall: true,
         upgrade: false,
+        injectionAdmission: false,
     },
     diagnostic: 'stock firmware identity changed',
 };
@@ -100,6 +101,26 @@ describe('ManagementScreen operations', () => {
         });
         expect(services.runUninstall).not.toHaveBeenCalled();
         expect(services.runRestore).not.toHaveBeenCalled();
+    });
+
+    it('names a paused installation as held and adds no injection control', () => {
+        render(
+            <FluentProvider theme={webLightTheme}>
+                <ManagementScreen
+                    inspection={{
+                        ...inspection,
+                        health: 'paused',
+                        diagnostic: null,
+                        actions: { ...inspection.actions, injectionAdmission: true },
+                    }}
+                    onRefresh={vi.fn()}
+                />
+            </FluentProvider>
+        );
+        expect(screen.getByText('Injection paused')).toBeTruthy();
+        expect(screen.queryByText('Needs restoration')).toBeNull();
+        // Pause and resume are operator CLI commands; the screen only reports the state.
+        expect(screen.queryByRole('button', { name: /injection|pause|resume/i })).toBeNull();
     });
 
     it('updates the selected device in place without starting reinstall', async () => {

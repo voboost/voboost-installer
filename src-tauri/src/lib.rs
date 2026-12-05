@@ -375,6 +375,15 @@ fn run_arguments(process_arguments: Vec<std::ffi::OsString>) {
                     cli_runner::exit_result("Emulator check", true, Ok(()))
                 }
                 HeadlessMode::Mode(_) => cli_runner::exit_result("Startup mode", true, Ok(())),
+                HeadlessMode::InjectionAdmission(paused) => cli_runner::exit_result(
+                    if paused {
+                        "Injection pause"
+                    } else {
+                        "Injection resume"
+                    },
+                    true,
+                    Ok(()),
+                ),
                 HeadlessMode::VerifyPackage => {
                     unreachable!("package verification exits before dry-run dispatch")
                 }
@@ -608,6 +617,9 @@ async fn run_headless(app: tauri::AppHandle, mode: HeadlessMode, request: Proces
         HeadlessMode::Diagnostics => cli_runner::run_diagnostics(app, request.device_serial).await,
         HeadlessMode::Status => cli_runner::run_status(app, request.device_serial).await,
         HeadlessMode::Mode(mode) => cli_runner::run_mode(app, request.device_serial, mode).await,
+        HeadlessMode::InjectionAdmission(paused) => {
+            cli_runner::run_injection_admission(app, request.device_serial, paused).await
+        }
         HeadlessMode::VerifyPackage => {
             unreachable!("package verification exits before Tauri initialization")
         }
@@ -703,6 +715,8 @@ fn parse_process_launch(
             "-r" | "--restore" => Some(HeadlessMode::Restore),
             "-u" | "--uninstall" => Some(HeadlessMode::Uninstall),
             "--status" => Some(HeadlessMode::Status),
+            "--pause-injection" => Some(HeadlessMode::InjectionAdmission(true)),
+            "--resume-injection" => Some(HeadlessMode::InjectionAdmission(false)),
             "--observe" => Some(HeadlessMode::Observe),
             "--observe-native-can" => {
                 index += 1;
@@ -1060,6 +1074,8 @@ enum HeadlessMode {
     Observe,
     ObserveNativeCan(u64),
     Mode(device_core::StartupMode),
+    /// `true` holds new injection work for the running boot, `false` releases it.
+    InjectionAdmission(bool),
 }
 
 #[cfg(test)]
@@ -1756,6 +1772,37 @@ mod command_boundary_tests {
                 parse_process_launch([std::ffi::OsString::from(format!("--mode={invalid}"))])
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn packaged_desktop_cli_accepts_one_injection_admission_request() {
+        for (argument, paused) in [("--pause-injection", true), ("--resume-injection", false)] {
+            for arguments in [
+                vec![argument.to_string()],
+                vec![argument.to_string(), "--device=emulator-5588".to_string()],
+                vec![argument.to_string(), "--dry-run".to_string()],
+            ] {
+                assert_eq!(
+                    parse_process_launch(arguments.into_iter().map(std::ffi::OsString::from))
+                        .unwrap()
+                        .mode,
+                    LaunchMode::Headless(HeadlessMode::InjectionAdmission(paused))
+                );
+            }
+        }
+        for invalid in [
+            vec!["--pause-injection", "--resume-injection"],
+            vec!["--pause-injection", "--pause-injection"],
+            vec!["--pause-injection", "--status"],
+            vec!["--resume-injection", "--install"],
+            vec!["--pause-injection", "--force"],
+            vec!["--pause-injection=true"],
+            vec!["--pause-injection", "extra"],
+        ] {
+            let rejected =
+                parse_process_launch(invalid.iter().map(|value| std::ffi::OsString::from(*value)));
+            assert!(rejected.is_err(), "{invalid:?}");
         }
     }
 

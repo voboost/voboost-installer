@@ -62,6 +62,10 @@ enum CliCommand {
     Status {
         serial: Option<String>,
     },
+    InjectionAdmission {
+        serial: Option<String>,
+        paused: bool,
+    },
     Mode {
         serial: Option<String>,
         mode: device_core::StartupMode,
@@ -108,6 +112,9 @@ fn run(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), St
         CliCommand::Observe { serial } => run_observe(serial),
         CliCommand::ObserveNativeCan { serial, cursor } => run_native_can(serial, cursor),
         CliCommand::Mode { serial, mode } => run_mode(serial, mode),
+        CliCommand::InjectionAdmission { serial, paused } => {
+            run_injection_admission(serial, paused)
+        }
         CliCommand::Restore { serial } => run_restore(serial),
         CliCommand::Update { serial } => run_update(serial),
         CliCommand::Logs { serial, directory } => run_logs(serial, directory),
@@ -165,6 +172,20 @@ fn parse(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result<CliC
                 )?;
             }
             "--status" => select(&mut command, CliCommand::Status { serial: None })?,
+            "--pause-injection" => select(
+                &mut command,
+                CliCommand::InjectionAdmission {
+                    serial: None,
+                    paused: true,
+                },
+            )?,
+            "--resume-injection" => select(
+                &mut command,
+                CliCommand::InjectionAdmission {
+                    serial: None,
+                    paused: false,
+                },
+            )?,
             "-r" | "--restore" => select(&mut command, CliCommand::Restore { serial: None })?,
             "--update" => select(&mut command, CliCommand::Update { serial: None })?,
             "-u" | "--uninstall" => select(&mut command, CliCommand::Uninstall { serial: None })?,
@@ -265,6 +286,9 @@ fn parse(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result<CliC
         CliCommand::Observe { .. } if serial.is_some() => Ok(CliCommand::Observe { serial }),
         CliCommand::Observe { .. } => Err("--observe requires --device".into()),
         CliCommand::Status { .. } => Ok(CliCommand::Status { serial }),
+        CliCommand::InjectionAdmission { paused, .. } => {
+            Ok(CliCommand::InjectionAdmission { serial, paused })
+        }
         CliCommand::Mode { mode, .. } => Ok(CliCommand::Mode { serial, mode }),
         CliCommand::Restore { .. } => Ok(CliCommand::Restore { serial }),
         CliCommand::Update { .. } => Ok(CliCommand::Update { serial }),
@@ -569,6 +593,29 @@ fn run_mode(_requested: Option<String>, _mode: device_core::StartupMode) -> Resu
 }
 
 #[cfg(target_os = "linux")]
+fn run_injection_admission(requested: Option<String>, paused: bool) -> Result<(), String> {
+    let (mut core, serial) = selected_core(requested)?;
+    trace("acquiring the device transaction lock");
+    let _device_lock = acquire_cli_device_lock(&serial)?;
+    let installed_version =
+        core.set_injection_admission(&serial, paused, env!("VOBOOST_PRODUCT_VERSION"))?;
+    println!(
+        "Injection admission {} confirmed by installed {}",
+        if paused { "paused" } else { "open" },
+        installed_version
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_injection_admission(_requested: Option<String>, _paused: bool) -> Result<(), String> {
+    Err(
+        "standalone injection-admission management is supported only by the Linux release target"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn run_update(requested: Option<String>) -> Result<(), String> {
     info("Verifying the installation package");
     let product = VerifiedProduct::open(
@@ -667,7 +714,7 @@ fn run_uninstall(_requested: Option<String>) -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "Voboost Installer\n\n  -i, --install          Install or resume; clean install removes existing Voboost settings\n  -r, --restore          Restore after a firmware update or resume Restore\n      --update           Apply the embedded verified kit to an installed product without wipe (explicit offline product update)\n  -u, --uninstall        Uninstall and verify post-reboot external absence\n      --observe          Passively read existing product files\n      --observe-native-can CURSOR Read one bounded actual native CAN RX page\n      --status           Inspect active operation or installed management state\n      --mode MODE        Set interface, hidden, or none when health authorizes it\n      --logs DIRECTORY   Save one bounded verified diagnostic tar.xz archive\n      --device ID        Select one exact authorized ADB device\n      --force            Reapply the signed package, preserving settings (with --install)\n      --verify-package   Verify the embedded signed product closure\n  -h, --help             Show this help\n\nLinux requires a protected compatible system adb from bounded PATH or a fixed standard location."
+        "Voboost Installer\n\n  -i, --install          Install or resume; clean install removes existing Voboost settings\n  -r, --restore          Restore after a firmware update or resume Restore\n      --update           Apply the embedded verified kit to an installed product without wipe (explicit offline product update)\n  -u, --uninstall        Uninstall and verify post-reboot external absence\n      --observe          Passively read existing product files\n      --observe-native-can CURSOR Read one bounded actual native CAN RX page\n      --status           Inspect active operation or installed management state\n      --mode MODE        Set interface, hidden, or none when health authorizes it\n      --pause-injection  Hold new injection work for the running boot when health authorizes it\n      --resume-injection Release the hold on new injection work\n      --logs DIRECTORY   Save one bounded verified diagnostic tar.xz archive\n      --device ID        Select one exact authorized ADB device\n      --force            Reapply the signed package, preserving settings (with --install)\n      --verify-package   Verify the embedded signed product closure\n  -h, --help             Show this help\n\nLinux requires a protected compatible system adb from bounded PATH or a fixed standard location."
     );
 }
 
@@ -985,6 +1032,43 @@ mod tests {
             std::ffi::OsString::from("--eula=yes")
         ])
         .is_err());
+    }
+
+    #[test]
+    fn injection_admission_is_one_explicit_device_operation() {
+        for (option, paused) in [("--pause-injection", true), ("--resume-injection", false)] {
+            let expected = |serial: Option<&str>| CliCommand::InjectionAdmission {
+                serial: serial.map(str::to_string),
+                paused,
+            };
+            let parse_values = |values: &[String]| {
+                parse(
+                    values
+                        .iter()
+                        .map(|value| std::ffi::OsString::from(value.as_str())),
+                )
+            };
+            assert_eq!(parse_values(&[option.to_string()]).unwrap(), expected(None));
+            assert_eq!(
+                parse_values(&[option.to_string(), "--device=vehicle-1".to_string()]).unwrap(),
+                expected(Some("vehicle-1"))
+            );
+            assert_eq!(
+                parse_values(&[option.to_string(), "--device".into(), "vehicle-1".into()]).unwrap(),
+                expected(Some("vehicle-1"))
+            );
+            for invalid in [
+                vec![option.to_string(), option.to_string()],
+                vec![option.to_string(), "--pause-injection".to_string()],
+                vec![option.to_string(), "--status".to_string()],
+                vec![option.to_string(), "--mode".into(), "none".into()],
+                vec![option.to_string(), "--force".to_string()],
+                vec![format!("{option}=true")],
+                vec![option.to_string(), "extra".to_string()],
+            ] {
+                assert!(parse_values(&invalid).is_err(), "{invalid:?}");
+            }
+        }
     }
 
     #[test]

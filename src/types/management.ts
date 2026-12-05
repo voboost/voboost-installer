@@ -1,5 +1,6 @@
 export type StartupMode = 'interface' | 'hidden' | 'none';
-export type InstalledHealth = 'healthy' | 'degraded' | 'unknown' | 'unrecoverable';
+/** `paused`: new injection work is held by an operator request for this boot. */
+export type InstalledHealth = 'healthy' | 'paused' | 'degraded' | 'unknown' | 'unrecoverable';
 export type VersionRelation = 'older' | 'equal' | 'newer' | 'unknown';
 export type ContentRelation = 'same' | 'different' | 'unknown';
 export type DeviceOperation = 'install' | 'update' | 'restore' | 'uninstall';
@@ -33,6 +34,7 @@ export interface ManagementActions {
     logs: boolean;
     uninstall: boolean;
     upgrade: boolean;
+    injectionAdmission: boolean;
 }
 
 export type StartupInspection =

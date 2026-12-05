@@ -163,6 +163,7 @@ describe('device-first startup routing', () => {
                     logs: true,
                     uninstall: true,
                     upgrade: false,
+                    injectionAdmission: false,
                 },
                 diagnostic: 'residentNoSuchFile',
             },
@@ -210,6 +211,7 @@ describe('device-first startup routing', () => {
                     logs: true,
                     uninstall: true,
                     upgrade: false,
+                    injectionAdmission: false,
                 },
                 diagnostic: null,
             };
@@ -306,6 +308,7 @@ describe('device-first startup routing', () => {
                 logs: true,
                 uninstall: true,
                 upgrade: false,
+                injectionAdmission: false,
             },
         };
         const refresh = vi.fn().mockResolvedValue(undefined);
@@ -419,6 +422,7 @@ describe('device-first startup routing', () => {
                 logs: true,
                 uninstall: true,
                 upgrade: true,
+                injectionAdmission: false,
             },
             diagnostic: null,
         };
@@ -465,6 +469,7 @@ describe('device-first startup routing', () => {
                     logs: true,
                     uninstall: true,
                     upgrade: false,
+                    injectionAdmission: false,
                 },
                 diagnostic: null,
             },
@@ -543,6 +548,7 @@ describe('device-first startup routing', () => {
                 logs: true,
                 uninstall: true,
                 upgrade: false,
+                injectionAdmission: false,
             },
             diagnostic: null,
         };
@@ -639,6 +645,7 @@ describe('device-first startup routing', () => {
                 logs: false,
                 uninstall: false,
                 upgrade: false,
+                injectionAdmission: false,
             },
             diagnostic: 'installed recovery authority is invalid',
         };
