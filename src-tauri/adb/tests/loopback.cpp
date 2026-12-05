@@ -312,6 +312,9 @@ static void malformed(const std::string& name) {
 }
 static void reconnect() {
     Endpoints e;Host h;h.attach(e);auto s=e.accept();online(h,s);auto first=h.generation;s.close();h.device(VAB_DEVICE_REMOVED,first);
+    auto silent = e.accept();
+    initial(silent);
+    silent.expect_closed(6500);
     auto next=e.accept();initial(next);next.send(packet(cnxn,modern,max_payload,bytes(banner())));h.device(7,first);require(h.generation!=first,"reconnect reused generation");
     uint64_t id=0;std::string command="stale";require(vab_open(h.value,view(h.serial),first,1,view(command),1000,&id)==VAB_STALE_DEVICE,"stale reconnect generation accepted");
     auto stream=begin(h,next,"fresh");reply(next,stream,bytes("fresh"));success(h.wait({stream.operation}).at(stream.operation),bytes("fresh"));e.traps();
@@ -503,6 +506,15 @@ static void socket_backlog() {
 extern "C" bool vab_test_event_replacement(VabHost*);
 extern "C" bool vab_test_pending_device_retry(VabHost*);
 extern "C" bool vab_test_control_overflow(VabHost*,uint64_t);
+extern "C" bool vab_test_input_stop_wakes(VabHost*, bool);
+static void input_stop_wakes(bool cancel) {
+    Host h;
+    require(vab_test_input_stop_wakes(h.value, cancel),
+            cancel ? "cancellation lost the idle writer wakeup" : "reader EOF lost the idle writer wakeup");
+    const auto result = h.wait({1}).at(1);
+    require(result.status == (cancel ? VAB_CANCELLED : VAB_PROTOCOL_ERROR) && !result.has_exit,
+            "native terminal did not preserve cancellation or unexpected EOF");
+}
 static void event_replacement_admission() {
     Host h("",4096);require(vab_test_event_replacement(h.value),"rejected metadata replacement erased truthful removal or accounting");
     auto removal=h.next(0);require(removal.type==VAB_EVENT_DEVICE&&removal.state==VAB_DEVICE_REMOVED&&removal.generation==1,"retained removal was not delivered");
@@ -520,12 +532,16 @@ static void control_overflow_terminal() {
     auto terminal=h.wait({stream.operation}).at(stream.operation);
     require(terminal.status==VAB_TRUNCATED&&!terminal.has_exit,"control overflow was reported as successful EOF");e.traps();
 }
+void usb_kick_inflight();
+void usb_close_unstarted();
 int main(int argc,char** argv) {
     try {
         require(argc==3,"usage: loopback CASE OWNED_FIXTURE_DIRECTORY");std::string name=argv[1];vab_set_log_callback(nullptr);
         if(name=="abi-selection")selection();else if(name=="shell-stream")shell_stream();else if(name=="upload-eof")upload();else if(name=="cancel-isolation")cancel();
+        else if(name=="input-cancel-wakes")input_stop_wakes(true);else if(name=="input-eof-wakes")input_stop_wakes(false);
         else if(name=="auth-signature")signature(argv[2]);else if(name=="auth-unauthorized")unauthorized();else if(name=="missing-shell-v2")missing_shell();else if(name=="reconnect-generation")reconnect();
         else if(name=="legacy-checksum")checksums();else if(name=="control-services")controls();else if(name=="transport-close-io")transport_io(false);else if(name=="transport-write-deadline")transport_io(true);else if(name=="packet-eintr-deadline")packet_eintr_deadline();else if(name=="device-event-budget")device_event_budget();else if(name=="malformed-ack-leak")malformed_ack_leak();else if(name=="packet-backlog-bound")packet_backlog();else if(name=="socket-backlog-bound")socket_backlog();else if(name=="event-replacement-admission")event_replacement_admission();else if(name=="shutdown-device-retry")shutdown_device_retry();else if(name=="control-overflow-terminal")control_overflow_terminal();else if(name.starts_with("shutdown-"))shutdown_io(name);
+        else if(name=="usb-kick-inflight")usb_kick_inflight();else if(name=="usb-close-unstarted")usb_close_unstarted();
         else if(name.starts_with("malformed-")||name.starts_with("truncated-")||name=="stls"||name=="packet-deadline")malformed(name);else throw std::runtime_error("unknown scenario");
         std::printf("PASS %s\n",argv[1]);return 0;
     } catch(const std::exception& error){std::fprintf(stderr,"FAIL %s: %s\n",argc>1?argv[1]:"arguments",error.what());return 1;}

@@ -54,10 +54,11 @@ struct Operation {
     unsigned local_id=0;
     std::atomic<bool> opened{false},done{false},finished{false},launched{false},closed_online{false};
     uint32_t service=VAB_SERVICE_SHELL_V2_RAW;
-    std::atomic<int> requested_status{0};
     std::chrono::steady_clock::time_point deadline;
+    // Publish all input_cv predicate changes under input_mutex, including done.
     std::mutex input_mutex;
     std::condition_variable input_cv;
+    int requested_status=0;
     std::deque<std::vector<uint8_t>> input;
     size_t queued_input=0;
     bool close_stdin=false;
@@ -162,9 +163,13 @@ static void close_core(const std::shared_ptr<Operation>& op) {
     op->local_id=0;
 }
 static void request_stop(const std::shared_ptr<Operation>& op,int status) {
-    if(op->done) return;
-    int expected=0;op->requested_status.compare_exchange_strong(expected,status);
-    adb_shutdown(op->fd.get());op->input_cv.notify_all();
+    {
+        std::lock_guard lock(op->input_mutex);
+        if (op->done) return;
+        if (!op->requested_status) op->requested_status = status;
+    }
+    adb_shutdown(op->fd.get());
+    op->input_cv.notify_all();
 }
 void vab_socket_overflow(asocket* s) {
     auto it=socket_operations.find(s->id);
@@ -223,8 +228,13 @@ static void reader_main(const std::shared_ptr<Operation>& op) {
         if(!emit(op->host,std::move(e))) {status=VAB_TRUNCATED;break;}
     }
     }
-    if(op->requested_status) status=op->requested_status;
-    op->done=true;adb_shutdown(op->fd.get());op->input_cv.notify_all();
+    {
+        std::lock_guard lock(op->input_mutex);
+        if (op->requested_status) status = op->requested_status;
+        op->done = true;
+    }
+    adb_shutdown(op->fd.get());
+    op->input_cv.notify_all();
     if(op->writer.joinable())op->writer.join();
     sync_loop([&](){close_core(op);});
     auto e=event(VAB_EVENT_TERMINAL,op.get());e->event.status=status;e->event.remote_exit_code=exit_code;e->event.has_remote_exit_code=has_exit;

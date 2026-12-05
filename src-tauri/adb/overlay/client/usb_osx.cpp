@@ -644,6 +644,9 @@ int usb_close(usb_handle *handle)
     std::lock_guard<std::mutex> lock(g_usb_handles_mutex);
     for (auto it = g_usb_handles.begin(); it != g_usb_handles.end(); ++it) {
         if ((*it).get() == handle) {
+            // The transport has joined its I/O threads before destroying UsbConnection.
+            usb_kick_locked(handle);
+            (*handle->interface)->Release(handle->interface);
             g_usb_handles.erase(it);
             break;
         }
@@ -658,17 +661,12 @@ void usb_reset(usb_handle* handle) {
 
 static void usb_kick_locked(usb_handle *handle)
 {
-    LOG(INFO) << "Kicking handle";
-    /* release the interface */
-    if (!handle)
-        return;
+    if (!handle || handle->dead) return;
 
-    if (!handle->dead)
-    {
-        handle->dead = true;
-        (*handle->interface)->USBInterfaceClose(handle->interface);
-        (*handle->interface)->Release(handle->interface);
-    }
+    LOG(INFO) << "Kicking handle";
+    handle->dead = true;
+    // Close to interrupt pending I/O, but retain the interface until usb_close.
+    (*handle->interface)->USBInterfaceClose(handle->interface);
 }
 
 void usb_kick(usb_handle *handle) {

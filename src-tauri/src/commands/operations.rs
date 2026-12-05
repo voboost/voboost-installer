@@ -149,6 +149,7 @@ pub(crate) enum AdbOperation {
     DownloadLogs,
     RelaxFirstPhase,
     EnforceSelinux,
+    VerifyEnforcing,
     PrepareIconCacheRecovery,
     StopRecoveryWriters,
     EmergencyUninstall,
@@ -227,6 +228,7 @@ impl AdbOperation {
             Self::DownloadLogs => "download-logs",
             Self::RelaxFirstPhase => "relax-first-phase",
             Self::EnforceSelinux => "enforce-selinux",
+            Self::VerifyEnforcing => "verify-enforcing",
             Self::PrepareIconCacheRecovery => "prepare-icon-cache-recovery",
             Self::StopRecoveryWriters => "stop-recovery-writers",
             Self::EmergencyUninstall => "emergency-uninstall",
@@ -279,7 +281,7 @@ impl AdbOperation {
             | Self::ObserveCleanInstallAbsence
             | Self::ObserveBootPolicyUninstallAbsence(_)
             | Self::ObserveEmergencyUninstallAbsence => Duration::from_secs(300),
-            Self::RelaxFirstPhase | Self::EnforceSelinux | Self::ReadInstallProgress => {
+            Self::RelaxFirstPhase | Self::EnforceSelinux | Self::VerifyEnforcing | Self::ReadInstallProgress => {
                 Duration::from_secs(20)
             }
             Self::EmergencyUninstall
@@ -367,6 +369,7 @@ impl AdbOperation {
                 root_script(&completed_recovery_script(script, completion))
             }
             Self::EnforceSelinux => root_script(crate::device_core::ENFORCE_SELINUX),
+            Self::VerifyEnforcing => root_script("test \"$(getenforce)\" = Enforcing"),
             Self::ReadInstallProgress => root_script(crate::progress::READ_INSTALL_PROGRESS),
             Self::StartServer => strings(&["start-server"]),
             Self::ListDevices => strings(&["devices", "-l"]),

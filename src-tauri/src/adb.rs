@@ -222,7 +222,7 @@ impl StreamShared {
             self.cancel.store(true, Ordering::Release);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "native ADB stream deadline exceeded",
+                STREAM_DEADLINE_EXCEEDED,
             ));
         }
         Ok(())
@@ -450,6 +450,7 @@ pub(crate) fn open_stream(
             cancel,
             reply,
             stream: Some(shared),
+            _supervision: None,
         }))
         .map_err(|_| "ADB event owner stopped")?;
     Ok((reader, writer, completion))
@@ -471,6 +472,7 @@ struct Work {
     cancel: Arc<AtomicBool>,
     reply: Reply<Output>,
     stream: Option<Arc<StreamShared>>,
+    _supervision: Option<crate::commands::device_lock::SerialSupervisionGuard>,
 }
 impl Work {
     fn complete(&self, result: Result<Output, String>) {
@@ -659,6 +661,32 @@ fn valid_operation_bound(deadline: Duration, limit: usize) -> bool {
     let maximum = (64 * 1024 * 1024).max(crate::log_core::MAX_STREAM_BYTES);
     !deadline.is_zero() && deadline <= Duration::from_secs(3600) && limit <= maximum
 }
+const TERMINAL_GRACE: Duration = Duration::from_secs(12);
+pub(crate) const OPERATION_CANCELLED_OR_TIMED_OUT: &str =
+    "native ADB operation cancelled or timed out";
+pub(crate) const STREAM_DEADLINE_EXCEEDED: &str = "native ADB stream deadline exceeded";
+pub(crate) const UNCONFIRMED_TERMINATION: &str =
+    "native ADB termination unconfirmed after cancellation; device supervision retained";
+
+fn wait_output(
+    receive: &mpsc::Receiver<Result<Output, String>>,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    grace: Duration,
+) -> Result<Output, String> {
+    match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("native ADB event owner stopped".into()),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            cancel.store(true, Ordering::Release);
+            match receive.recv_timeout(grace) {
+                Ok(_) => Err(OPERATION_CANCELLED_OR_TIMED_OUT.into()),
+                Err(_) => Err(UNCONFIRMED_TERMINATION.into()),
+            }
+        }
+    }
+}
+
 fn execute_with(
     args: Vec<String>,
     deadline: Duration,
@@ -677,6 +705,10 @@ fn execute_with(
         None
     };
     let until = Instant::now() + deadline;
+    let supervision = args
+        .get(1)
+        .filter(|_| args.first().map(String::as_str) == Some("-s"))
+        .map(|serial| crate::commands::device_lock::retain_serial_supervision(serial));
     let (tx, rx) = mpsc::channel();
     sender()?
         .send(Request::Run(Work {
@@ -688,13 +720,10 @@ fn execute_with(
             reply: tx,
             mode,
             stream: None,
+            _supervision: supervision,
         }))
         .map_err(|_| "ADB event owner stopped")?;
-    // Keep caller-owned serial supervision alive until cancellation reaches a
-    // terminal event, even when the async future has already been dropped.
-    let output = rx
-        .recv()
-        .map_err(|_| "native ADB event owner stopped".to_string())??;
+    let output = wait_output(&rx, until, &cancel, TERMINAL_GRACE)?;
     if let Some(serial) = root_serial {
         confirm_empty_root(
             output,
@@ -1255,7 +1284,7 @@ fn actor(key: Vec<u8>, target: Target, requests: mpsc::Receiver<Request>, ready:
                 let pending = waiting.swap_remove(index);
                 pending
                     .work
-                    .complete(Err("native ADB operation cancelled or timed out".into()));
+                    .complete(Err(OPERATION_CANCELLED_OR_TIMED_OUT.into()));
                 continue;
             }
             let connected = devices
@@ -1305,7 +1334,7 @@ fn actor(key: Vec<u8>, target: Target, requests: mpsc::Receiver<Request>, ready:
             if pending.work.cancel.load(Ordering::Acquire)
                 || Instant::now() >= pending.work.deadline
             {
-                pending.fail("native ADB operation cancelled or timed out".into());
+                pending.fail(OPERATION_CANCELLED_OR_TIMED_OUT.into());
             }
             if pending.failure.is_some() {
                 unsafe {
@@ -1344,6 +1373,85 @@ fn actor(key: Vec<u8>, target: Target, requests: mpsc::Receiver<Request>, ready:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn absent_terminal_cancels_and_bounds_the_blocking_command() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let error = super::wait_output(
+            &receive,
+            std::time::Instant::now(),
+            &cancel,
+            std::time::Duration::ZERO,
+        )
+        .err()
+        .expect("missing terminal must return an error");
+        assert_eq!(error, super::UNCONFIRMED_TERMINATION);
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        drop(send);
+    }
+
+    #[test]
+    fn timed_out_command_keeps_the_device_lock_until_the_work_is_reaped() {
+        use crate::commands::device_lock;
+        use std::path::Path;
+        use std::sync::{atomic::AtomicBool, mpsc, Arc};
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        std::fs::create_dir_all(&output).unwrap();
+        let root = output.join(format!(
+            "adb-terminal-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let serial = "adb-terminal-retained-device";
+        let guard = device_lock::acquire(&root, serial).unwrap();
+        let (reply, receive) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now();
+        let work = super::Work {
+            args: Vec::new(),
+            deadline,
+            limit: 0,
+            mode: super::CaptureMode::Strict,
+            input: None,
+            cancel: Arc::clone(&cancel),
+            reply,
+            stream: None,
+            _supervision: Some(device_lock::retain_serial_supervision(serial)),
+        };
+        drop(guard);
+
+        assert_eq!(
+            super::wait_output(&receive, deadline, &cancel, Duration::ZERO).err().as_deref(),
+            Some(super::UNCONFIRMED_TERMINATION)
+        );
+        assert!(device_lock::acquire(&root, serial).is_err());
+
+        work.complete(Err("native cancellation observed".into()));
+        drop(work);
+        drop(device_lock::acquire(&root, serial).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn terminal_output_preserves_the_confirmed_exit() {
+        let (send, receive) = std::sync::mpsc::channel();
+        send.send(Ok(super::success())).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let output = super::wait_output(
+            &receive,
+            std::time::Instant::now() + std::time::Duration::from_secs(1),
+            &cancel,
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+        assert!(output.success);
+        assert!(!cancel.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+
     #[test]
     fn stream_input_eof_drains_bytes_without_cancelling_response() {
         use std::io::{Read, Write};
@@ -1610,6 +1718,7 @@ mod tests {
             cancel: Arc::clone(&shared.cancel),
             reply,
             stream: Some(shared),
+            _supervision: None,
         };
         let mut output = success();
         output.success = false;
@@ -1641,6 +1750,7 @@ mod tests {
             cancel: Arc::clone(&shared.cancel),
             reply,
             stream: Some(shared),
+            _supervision: None,
         };
         work.complete(Err("native cancellation terminal".into()));
         assert!(completion.terminal_observed());
@@ -1663,6 +1773,7 @@ mod tests {
             cancel: Arc::clone(&shared.cancel),
             reply,
             stream: Some(shared),
+            _supervision: None,
         };
         drop(work);
         assert!(reader
@@ -1689,6 +1800,7 @@ mod tests {
                     cancel: Arc::new(AtomicBool::new(false)),
                     reply,
                     stream: None,
+                    _supervision: None,
                 },
                 prepared: prepare(args.clone(), None).unwrap(),
                 stdout: raw.to_vec(),
