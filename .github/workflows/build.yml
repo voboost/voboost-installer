@@ -37,7 +37,10 @@ jobs:
           set -euo pipefail
           pinned=$(node -p 'JSON.parse(require("node:fs").readFileSync("ci/emulator-inputs.json", "utf8")).repositories.find(r => r.name === "voboost-inject").commit')
           sha=${REQUESTED_SHA:-$pinned}
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error file=ci/emulator-inputs.json::voboost-inject.commit must be a full 40-hex commit, got '$sha'"; exit 1; }
+          if [[ "$sha" == 0000000000000000000000000000000000000000 ]]; then
+            echo "::error file=ci/emulator-inputs.json,title=Placeholder pin::voboost-inject.commit is still the all-zero placeholder. Pin the exact pushed voboost-inject commit that owns common/qconn, or dispatch this workflow with inject_sha."
+          fi
           test "$sha" != 0000000000000000000000000000000000000000
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
