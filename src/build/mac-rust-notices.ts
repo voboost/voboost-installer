@@ -22,7 +22,7 @@ const HEADER = Buffer.from(
         'All declared license alternatives and original notice bodies are retained.\n' +
         'Only byte-identical whole files share a TEXT entry; no text is normalized.\n' +
         "Each component's source-file mapping identifies its full original text below.\n" +
-        "Voboost's license does not replace these upstream terms.\n\n",
+        "Voboost's license does not replace these upstream terms.\n\n"
 );
 const TEXTS = Buffer.from('=== FULL TEXTS ===\n\n');
 const TEXT_HEADER = /=== TEXT (T[0-9]+) sha256=([a-f0-9]{64}) bytes=([0-9]+) ===\n/;
@@ -62,17 +62,16 @@ export function identityOf(component: Component): Record<string, string> {
 export function ordered(components: Component[]): Component[] {
     const result = [...components].sort((a, b) =>
         [a.name, a.version, a.revision ?? ''].join('\u0000') <
-            [b.name, b.version, b.revision ?? ''].join('\u0000')
+        [b.name, b.version, b.revision ?? ''].join('\u0000')
             ? -1
-            : 1,
+            : 1
     );
     const identities = result.map((component) => compactJson(identityOf(component)));
     if (new Set(identities).size !== identities.length)
         throw new Error('Duplicate component identity');
     for (const component of result) {
         const keys = component.files.map((source) => `${source.file}\u0000${source.source}`);
-        if (new Set(keys).size !== keys.length)
-            throw new Error('Duplicate source-file mapping');
+        if (new Set(keys).size !== keys.length) throw new Error('Duplicate source-file mapping');
         for (const source of component.files) {
             if (source.body.length === 0) throw new Error('Empty original text');
             new TextDecoder('utf-8', { fatal: true }).decode(source.body);
@@ -85,9 +84,7 @@ export function render(components: Component[]): Buffer {
     const bodies = new Map<Buffer, string>();
     const sections: Buffer[] = [HEADER];
     for (const component of ordered(components)) {
-        sections.push(
-            Buffer.from(`=== COMPONENT ${compactJson(identityOf(component))} ===\n`),
-        );
+        sections.push(Buffer.from(`=== COMPONENT ${compactJson(identityOf(component))} ===\n`));
         for (const source of component.files) {
             const known = [...bodies.entries()].find(([body]) => body.equals(source.body));
             if (!known) {
@@ -99,8 +96,8 @@ export function render(components: Component[]): Buffer {
                             file: source.file,
                             source: source.source,
                             text: textId,
-                        })}\n`,
-                    ),
+                        })}\n`
+                    )
                 );
             } else {
                 sections.push(
@@ -109,8 +106,8 @@ export function render(components: Component[]): Buffer {
                             file: source.file,
                             source: source.source,
                             text: known[1],
-                        })}\n`,
-                    ),
+                        })}\n`
+                    )
                 );
             }
         }
@@ -118,7 +115,9 @@ export function render(components: Component[]): Buffer {
     }
     sections.push(TEXTS);
     for (const [body, textId] of bodies) {
-        sections.push(Buffer.from(`=== TEXT ${textId} sha256=${sha256(body)} bytes=${body.length} ===\n`));
+        sections.push(
+            Buffer.from(`=== TEXT ${textId} sha256=${sha256(body)} bytes=${body.length} ===\n`)
+        );
         sections.push(body);
         sections.push(Buffer.from(`\n=== END TEXT ${textId} ===\n\n`));
     }
@@ -126,7 +125,10 @@ export function render(components: Component[]): Buffer {
 }
 
 /** Parse mappings and length-delimited bodies independently of the renderer. */
-export function verify(data: Buffer, components: Component[]): {
+export function verify(
+    data: Buffer,
+    components: Component[]
+): {
     components: number;
     sourceFiles: number;
     uniqueTexts: number;
@@ -223,7 +225,10 @@ export function readTarGz(archive: Buffer): ArchiveEntry[] {
         const header = tar.subarray(offset, offset + 512);
         if (header.every((byte) => byte === 0)) break;
         const name = header.subarray(0, 100).toString('utf-8').replace(/\0+$/, '');
-        const sizeField = header.subarray(124, 136).toString('utf-8').replace(/[\0 ]+$/, '');
+        const sizeField = header
+            .subarray(124, 136)
+            .toString('utf-8')
+            .replace(/[\0 ]+$/, '');
         const size = parseInt(sizeField, 8);
         const type = header[156];
         if (type === 0x30 || type === 0) {
@@ -258,7 +263,9 @@ function parseCargoLock(text: string): PackageLock[] {
 export function loadSources(
     provenance: {
         sourceLocks: Record<string, string>;
-        macRust: { packages: Array<{ name: string; version: string; license: string; files: string[] }> };
+        macRust: {
+            packages: Array<{ name: string; version: string; license: string; files: string[] }>;
+        };
         macMissingOriginalNotices: {
             packages: Array<{
                 name: string;
@@ -267,7 +274,11 @@ export function loadSources(
                 repository: string;
                 revision: string;
                 originalNotices?: Array<{ path: string; sha256: string; sourceUrl?: string }>;
-                additionalLicenseTexts?: Array<{ path: string; sha256: string; sourceUrl?: string }>;
+                additionalLicenseTexts?: Array<{
+                    path: string;
+                    sha256: string;
+                    sourceUrl?: string;
+                }>;
                 canonicalReferencedTerms?: Array<{
                     plainText: { path: string; sha256: string };
                     sourceUrl: string;
@@ -276,7 +287,7 @@ export function loadSources(
         };
     },
     registryCache: string,
-    supplements: string,
+    supplements: string
 ): Component[] {
     const lockBytes = fs.readFileSync(path.join(ROOT, 'src-tauri/Cargo.lock'));
     if (sha256(lockBytes) !== provenance.sourceLocks['src-tauri/Cargo.lock'])
@@ -285,7 +296,7 @@ export function loadSources(
         parseCargoLock(lockBytes.toString('utf-8')).map((entry) => [
             `${entry.name}\u0000${entry.version}`,
             entry,
-        ]),
+        ])
     );
     const components: Component[] = [];
     for (const packageDescription of provenance.macRust.packages) {
@@ -293,7 +304,12 @@ export function loadSources(
         const locked = lock.get(`${name}\u0000${version}`);
         const archives = fs
             .readdirSync(registryCache, { withFileTypes: true, recursive: true } as never)
-            .map((entry) => path.join((entry as unknown as { parentPath: string }).parentPath, (entry as unknown as { name: string }).name))
+            .map((entry) =>
+                path.join(
+                    (entry as unknown as { parentPath: string }).parentPath,
+                    (entry as unknown as { name: string }).name
+                )
+            )
             .filter((candidate) => path.basename(candidate) === `${name}-${version}.crate`)
             .sort();
         if (!archives.length)
@@ -307,24 +323,22 @@ export function loadSources(
             (entry) =>
                 entry.name.startsWith(root) &&
                 !entry.name.slice(root.length).includes('/') &&
-                /^(LICENSE|COPYING|NOTICE|COPYRIGHT)/i.test(entry.name.slice(root.length)),
+                /^(LICENSE|COPYING|NOTICE|COPYRIGHT)/i.test(entry.name.slice(root.length))
         );
         const noticeNames = entries.map((entry) => entry.name.slice(root.length)).sort();
         if (noticeNames.join('\u0000') !== [...packageDescription.files].sort().join('\u0000'))
             throw new Error(`Registry notice inventory changed: ${name} ${version}`);
-        const files: SourceFile[] = [...packageDescription.files]
-            .sort()
-            .map((file) => {
-                const entry = entries.find((candidate) => candidate.name === root + file);
-                if (!entry) throw new Error(`Missing registry original: ${name} ${file}`);
-                return { file, source: url, body: entry.data };
-            });
+        const files: SourceFile[] = [...packageDescription.files].sort().map((file) => {
+            const entry = entries.find((candidate) => candidate.name === root + file);
+            if (!entry) throw new Error(`Missing registry original: ${name} ${file}`);
+            return { file, source: url, body: entry.data };
+        });
         components.push({ name, version, license: packageDescription.license, source: url, files });
     }
     const missing = new Set(
         provenance.macRust.packages
             .filter((entry) => entry.files.length === 0)
-            .map((entry) => `${entry.name}\u0000${entry.version}`),
+            .map((entry) => `${entry.name}\u0000${entry.version}`)
     );
     const upstream = provenance.macMissingOriginalNotices.packages;
     if (
@@ -380,8 +394,7 @@ export function withCompaction(source: string, metadata: unknown): string {
         section = section.slice(0, valueStart) + encoded + section.slice(valueStart + valueLength);
     } else {
         const ending = '\n    }';
-        if (!section.endsWith(ending))
-            throw new Error('Unexpected macRust provenance layout');
+        if (!section.endsWith(ending)) throw new Error('Unexpected macRust provenance layout');
         section = section.slice(0, -ending.length) + `,\n        "compaction": ${encoded}` + ending;
     }
     return source.slice(0, start) + section + source.slice(start + length);
@@ -470,7 +483,7 @@ export function main(argv: string[]): string {
         fs.writeFileSync(NOTICE, after);
         fs.writeFileSync(
             PROVENANCE,
-            withCompaction(fs.readFileSync(PROVENANCE, 'utf-8'), metadata),
+            withCompaction(fs.readFileSync(PROVENANCE, 'utf-8'), metadata)
         );
     } else {
         verify(before, components);
@@ -490,7 +503,7 @@ export function main(argv: string[]): string {
             sourceInventorySha256: metadata.sourceInventorySha256,
         },
         null,
-        2,
+        2
     );
 }
 

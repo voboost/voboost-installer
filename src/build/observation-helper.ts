@@ -139,10 +139,18 @@ export function auditApi28(api: string, references: string): void {
             name = match[2].replaceAll('"', ''),
             descriptor = match[3];
         // API30-only read: runtime dispatch gates this exact descriptor on SDK 30.
-        if (owner === 'android/app/UiAutomation' && name === 'getWindowsOnAllDisplays'
-            && descriptor === '()Landroid/util/SparseArray;') continue;
-        if (owner === 'android/util/SparseArray' && name === 'get'
-            && descriptor === '(I)Ljava/lang/Object;') continue;
+        if (
+            owner === 'android/app/UiAutomation' &&
+            name === 'getWindowsOnAllDisplays' &&
+            descriptor === '()Landroid/util/SparseArray;'
+        )
+            continue;
+        if (
+            owner === 'android/util/SparseArray' &&
+            name === 'get' &&
+            descriptor === '(I)Ljava/lang/Object;'
+        )
+            continue;
         // Fixed AOSP 28 local accessibility cache boundary; no lookup or mutation API.
         // AccessibilityInteractionClient.java getInstance/clearCache, android-9.0.0_r1.
         if (
@@ -163,14 +171,20 @@ export function auditApi28(api: string, references: string): void {
             continue;
         // Exact read-only Android9 package Binder APIs. Compile-only declarations never enter DEX.
         // AOSP android-9.0.0_r61 ActivityThread.java1782 and IPackageManager.aidl78.
-        if ((owner === 'android/app/ActivityThread' && name === 'getPackageManager'
-                && descriptor === '()Landroid/content/pm/IPackageManager;')
-            || (owner === 'android/content/pm/IPackageManager' && name === 'getInstalledPackages'
-                && descriptor === '(II)Landroid/content/pm/ParceledListSlice;')
-            || (owner === 'android/content/pm/ParceledListSlice' && name === 'getList'
-                && descriptor === '()Ljava/util/List;')
-            || (owner === 'android/content/pm/IPackageManager' && name === 'getApplicationInfo'
-                && descriptor === '(Ljava/lang/String;II)Landroid/content/pm/ApplicationInfo;'))
+        if (
+            (owner === 'android/app/ActivityThread' &&
+                name === 'getPackageManager' &&
+                descriptor === '()Landroid/content/pm/IPackageManager;') ||
+            (owner === 'android/content/pm/IPackageManager' &&
+                name === 'getInstalledPackages' &&
+                descriptor === '(II)Landroid/content/pm/ParceledListSlice;') ||
+            (owner === 'android/content/pm/ParceledListSlice' &&
+                name === 'getList' &&
+                descriptor === '()Ljava/util/List;') ||
+            (owner === 'android/content/pm/IPackageManager' &&
+                name === 'getApplicationInfo' &&
+                descriptor === '(Ljava/lang/String;II)Landroid/content/pm/ApplicationInfo;')
+        )
             continue;
         const declaration = declarations.get(owner);
         if (!declaration || declaration.since > 28)

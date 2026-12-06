@@ -1,13 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Component, SourceFile } from './mac-rust-notices.ts';
-import {
-    identityOf,
-    render,
-    sha256,
-    verify,
-    withCompaction,
-} from './mac-rust-notices.ts';
+import { identityOf, render, sha256, verify, withCompaction } from './mac-rust-notices.ts';
 
 /** Regression fixtures for whole-file notice deduplication and strict coverage.
  * Ported from scripts/test_mac_rust_notices.py. */
@@ -22,7 +16,7 @@ function setUp() {
         version: string,
         license: string,
         source: string,
-        files: SourceFile[],
+        files: SourceFile[]
     ): Component => ({ name, version, license, source, files });
     const sourceFile = (file: string, source: string, body: Buffer): SourceFile => ({
         file,
@@ -62,7 +56,7 @@ test('accepts exact whole bodies and keeps both attributions and alternatives', 
         [
             '{"name":"alpha","version":"1.0","license":"MIT OR Apache-2.0","source":"registry:alpha"}',
             '{"name":"beta","version":"2.0","license":"MIT OR Apache-2.0","source":"registry:beta"}',
-        ],
+        ]
     );
 });
 
@@ -77,14 +71,20 @@ function countOccurrence(haystack: Buffer, needle: Buffer): number {
 test('rejects tampered original body', () => {
     const { components, data } = setUp();
     assert.throws(() =>
-        verify(Buffer.from(data.toString('binary').replace('Copyright Alpha', 'Copyright Gamma'), 'binary'), components),
+        verify(
+            Buffer.from(
+                data.toString('binary').replace('Copyright Alpha', 'Copyright Gamma'),
+                'binary'
+            ),
+            components
+        )
     );
 });
 
 test('rejects missing body', () => {
     const { components, data } = setUp();
     assert.throws(() =>
-        verify(data.subarray(0, data.indexOf(Buffer.from('=== TEXT T003'))), components),
+        verify(data.subarray(0, data.indexOf(Buffer.from('=== TEXT T003'))), components)
     );
 });
 
@@ -93,30 +93,47 @@ test('rejects missing source mapping', () => {
     const marker = Buffer.from('{"file"');
     const at = data.indexOf(marker);
     const end = data.indexOf('\n', at);
-    assert.throws(() => verify(
-        Buffer.concat([data.subarray(0, at), data.subarray(end + 1)]),
-        components,
-    ));
+    assert.throws(() =>
+        verify(Buffer.concat([data.subarray(0, at), data.subarray(end + 1)]), components)
+    );
 });
 
 test('rejects mapping to another existing body', () => {
     const { components, data } = setUp();
     assert.throws(() =>
-        verify(Buffer.from(data.toString('binary').replace('"text":"T001"', '"text":"T002"'), 'binary'), components),
+        verify(
+            Buffer.from(
+                data.toString('binary').replace('"text":"T001"', '"text":"T002"'),
+                'binary'
+            ),
+            components
+        )
     );
 });
 
 test('rejects mapping to a missing body', () => {
     const { components, data } = setUp();
     assert.throws(() =>
-        verify(Buffer.from(data.toString('binary').replace('"text":"T001"', '"text":"T999"'), 'binary'), components),
+        verify(
+            Buffer.from(
+                data.toString('binary').replace('"text":"T001"', '"text":"T999"'),
+                'binary'
+            ),
+            components
+        )
     );
 });
 
 test('rejects changed component attribution', () => {
     const { components, data } = setUp();
     assert.throws(() =>
-        verify(Buffer.from(data.toString('binary').replace('"name":"alpha"', '"name":"gamma"'), 'binary'), components),
+        verify(
+            Buffer.from(
+                data.toString('binary').replace('"name":"alpha"', '"name":"gamma"'),
+                'binary'
+            ),
+            components
+        )
     );
 });
 
@@ -129,7 +146,7 @@ test('rejects newline normalization even with a fresh text digest', () => {
             .replace(alpha.toString('binary'), changed.toString('binary'))
             .replace(sha256(alpha), sha256(changed))
             .replace(`bytes=${alpha.length}`, `bytes=${changed.length}`),
-        'binary',
+        'binary'
     );
     assert.throws(() => verify(mutation, components));
 });
@@ -150,11 +167,14 @@ test('rejects duplicate mapping and empty original', () => {
     const { alpha, component, sourceFile } = setUp();
     assert.throws(() =>
         render([
-            component('a', '1', 'MIT', 'a', [sourceFile('LICENSE', 'a', alpha), sourceFile('LICENSE', 'a', alpha)]),
-        ]),
+            component('a', '1', 'MIT', 'a', [
+                sourceFile('LICENSE', 'a', alpha),
+                sourceFile('LICENSE', 'a', alpha),
+            ]),
+        ])
     );
     assert.throws(() =>
-        render([component('a', '1', 'MIT', 'a', [sourceFile('LICENSE', 'a', Buffer.alloc(0))])]),
+        render([component('a', '1', 'MIT', 'a', [sourceFile('LICENSE', 'a', Buffer.alloc(0))])])
     );
 });
 
