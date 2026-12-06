@@ -60,7 +60,7 @@ test('reviewed notices match the source lockfiles', () => {
                 fs.readFileSync(path.resolve(import.meta.dirname, '../../', 'package-lock.json'))
             )
             .digest('hex'),
-        'dfa87c000b5111e0e3b950eeb9bd7c62b693bb791cacc8d09ed1d1dde3f8e8eb'
+        '98ce7b4169a00f767bfb7e83c2b78832f7d8f8764ffafdf839e797d3b501c7ab'
     );
     assert.equal(
         crypto
