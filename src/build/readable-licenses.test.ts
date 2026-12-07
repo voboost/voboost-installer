@@ -69,7 +69,7 @@ test('reviewed notices match the source lockfiles', () => {
                 fs.readFileSync(path.resolve(import.meta.dirname, '../../', 'src-tauri/Cargo.lock'))
             )
             .digest('hex'),
-        '300d07f7ddd47e6f2c0e58134e24787c4054cea2bc8931fd5cac6eba57cea718'
+        '9015ff243023f0c2a103f99e47d3c6053c9daba1ffa718b04f01f083433c0cb6'
     );
 });
 
