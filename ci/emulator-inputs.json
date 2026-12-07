@@ -4,12 +4,12 @@
     {
       "name": "voboost",
       "repository": "voboost/voboost",
-      "commit": "b5e9c4adaf7217a30905a5158b0e7bf61ca96e4e"
+      "commit": "baee84a49a60ce433ec8e9e59e272033f108f356"
     },
     {
       "name": "voboost-inject",
       "repository": "voboost/voboost-inject",
-      "commit": "4c250402d5432e06fee21e440122009ad29af667"
+      "commit": "d6410690237dd1bd4c5f2d0868832a02f7014918"
     }
   ]
 }
