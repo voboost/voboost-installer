@@ -1,4 +1,4 @@
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { SOURCE_FILES } from '../src/build/source-inputs.ts';
 import crypto from 'node:crypto';
 import {

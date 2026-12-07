@@ -381,13 +381,13 @@ export function loadSources(
 
 /** Change only the macRust compaction property, preserving other source bytes. */
 export function withCompaction(source: string, metadata: unknown): string {
-    const match = /^    "macRust": /m.exec(source);
+    const match = /^ {4}"macRust": /m.exec(source);
     if (!match) throw new Error('Missing macRust provenance');
     const start = match.index + match[0].length;
     const length = jsonSpan(source, start);
     let section = source.slice(start, start + length);
     const encoded = JSON.stringify(metadata, null, 4).replace(/\n/g, '\n        ');
-    const current = /^        "compaction": /m.exec(section);
+    const current = /^ {8}"compaction": /m.exec(section);
     if (current) {
         const valueStart = current.index + current[0].length;
         const valueLength = jsonSpan(section, valueStart);

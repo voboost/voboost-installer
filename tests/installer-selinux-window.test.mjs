@@ -7,6 +7,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const source = readFileSync(new URL('../src-tauri/src/commands/installer-selinux-window.sh', import.meta.url), 'utf8');
 
+function killWindow(child) {
+  try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+}
+
 async function fixture(run, options = {}) {
   const dir = mkdtempSync(join(process.cwd(), 'test-window-'));
   const file = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
@@ -17,7 +21,7 @@ async function fixture(run, options = {}) {
   file('stat', 'printf "0:0:700\\n"');
   writeFileSync(join(dir, 'state'), 'Enforcing\n');
   if (options.failRestore) writeFileSync(join(dir, 'fail'), '1');
-  const testSource = source.replace(/owner_identity\(\) \{[\s\S]*?owner=\$\$/m, () => 'owner_identity() { printf \"1\\n\"; }\nowner_alive() { kill -0 \"$owner\" 2>/dev/null; }\nowner=$$');
+  const testSource = source.replace(/owner_identity\(\) \{[\s\S]*?owner=\$\$/m, () => 'owner_identity() { printf "1\\n"; }\nowner_alive() { kill -0 "$owner" 2>/dev/null; }\nowner=$$');
   const script = testSource.replace('PATH=/system/bin:/system/xbin', `PATH=${dir}:/bin:/usr/bin`).replace('/data/local/tmp/voboost-installer-window', `${dir}/voboost-installer-window`).replace('remaining=600', 'remaining=4');
   const child = spawn('/bin/sh', ['-c', script], {
     env: { ...process.env, STATE: join(dir, 'state'), LOG: join(dir, 'log'), TEST_SLEEP: options.sleep || '0.03', FAIL_ONE: options.failOne || '', FAIL_MARKER: join(dir, 'fail') },
@@ -36,7 +40,7 @@ async function fixture(run, options = {}) {
   try {
     await run({ child, exited, waitReady, dir, script, env: child.spawnargs && { ...process.env, STATE: join(dir, 'state'), LOG: join(dir, 'log'), TEST_SLEEP: options.sleep || '0.03' }, output: () => output });
   } finally {
-    try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+    killWindow(child);
     child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
     await exited;
     rmSync(dir, { recursive: true, force: true });
@@ -157,8 +161,8 @@ test('expired live owner keeps lease until host closes stream', async () => {
 test('owner identity rejects a reused PID with a different kernel start time', () => {
   const dir = mkdtempSync(join(process.cwd(), 'test-owner-'));
   try {
-    writeFileSync(join(dir, 'cat'), '#!/bin/sh\nprintf \"42 (name with ) spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777\\n\"\n', { mode: 0o700 });
-    const functions = source.slice(source.indexOf('owner_identity()'), source.indexOf('owner=$$')).replace('test -d \"/proc/$owner\"', 'test -d \"$PROC_FAKE\"');
+    writeFileSync(join(dir, 'cat'), '#!/bin/sh\nprintf "42 (name with ) spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777\\n"\n', { mode: 0o700 });
+    const functions = source.slice(source.indexOf('owner_identity()'), source.indexOf('owner=$$')).replace('test -d "/proc/$owner"', 'test -d "$PROC_FAKE"');
     const check = `${functions}\nowner=42; owner_start=$EXPECTED; owner_alive`;
     for (const [expected, code] of [['777', 0], ['778', 1]]) {
       const result = spawnSync('/bin/sh', ['-c', check], { env: { ...process.env, PATH: `${dir}:/bin:/usr/bin`, PROC_FAKE: dir, EXPECTED: expected } });
