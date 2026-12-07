@@ -3565,7 +3565,7 @@
             {
                 "component": "compiler-rt",
                 "file": "compiler-rt-LICENSE.txt",
-                "source": "$HOME/Library/Android/sdk/ndk/29.0.14206865/NOTICE.toolchain",
+                "source": "ndk/29.0.14206865/NOTICE.toolchain",
                 "lines": [
                     2113,
                     2424
@@ -3575,7 +3575,7 @@
             {
                 "component": "libc++",
                 "file": "libcxx-LICENSE.txt",
-                "source": "$HOME/Library/Android/sdk/ndk/29.0.14206865/NOTICE.toolchain",
+                "source": "ndk/29.0.14206865/NOTICE.toolchain",
                 "lines": [
                     2425,
                     2736
@@ -3585,7 +3585,7 @@
             {
                 "component": "libc++abi",
                 "file": "libcxxabi-LICENSE.txt",
-                "source": "$HOME/Library/Android/sdk/ndk/29.0.14206865/NOTICE.toolchain",
+                "source": "ndk/29.0.14206865/NOTICE.toolchain",
                 "lines": [
                     2737,
                     3048
