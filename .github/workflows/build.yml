@@ -49,21 +49,49 @@ jobs:
           test "$sha" != 0000000000000000000000000000000000000000
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout exact shared qconn source
+      - name: Resolve exact product fixture source
+        id: product-source
+        run: |
+          set -euo pipefail
+          sha=$(node -p 'JSON.parse(require("node:fs").readFileSync("ci/emulator-inputs.json", "utf8")).repositories.find(r => r.name === "voboost").commit')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" != 0000000000000000000000000000000000000000 ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout exact product fixture source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: voboost/voboost
+          ref: ${{ steps.product-source.outputs.sha }}
+          path: voboost
+          sparse-checkout: release/fixtures/voboost/valid
+          persist-credentials: false
+
+      - name: Checkout exact Inject verification inputs
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: voboost/voboost-inject
           ref: ${{ steps.qconn-source.outputs.sha }}
           path: voboost-inject
-          sparse-checkout: common/qconn
+          sparse-checkout: |
+            /Cargo.toml
+            /common/contracts/
+            /common/qconn/
+            /contract/
+            /daemon/src/profile.rs
+            /shared/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Admit exact shared qconn source
+      - name: Admit exact sibling verification inputs
         run: |
           set -euo pipefail
           test "$(git -C ../voboost-inject rev-parse HEAD)" = "${{ steps.qconn-source.outputs.sha }}"
           test -z "$(git -C ../voboost-inject status --porcelain=v1)"
           test -f ../voboost-inject/common/qconn/Cargo.toml
+          test -f ../voboost-inject/daemon/src/profile.rs
+          test "$(git -C ../voboost rev-parse HEAD)" = "${{ steps.product-source.outputs.sha }}"
+          test -z "$(git -C ../voboost status --porcelain=v1)"
+          test -f ../voboost/release/fixtures/voboost/valid/minimal.json
 
       - name: Install Linux desktop build dependencies
         run: |
